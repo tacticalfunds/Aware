@@ -165,12 +165,51 @@ function makeVisualWatch(imageCount) {
  *
  * So mechanical turns go to a cheap worker and the rest stay on the model the
  * user chose. The write-up is the awkward one, because a turn only reveals
- * itself as the last one by not calling a tool: when the worker stops calling
- * tools, its answer is discarded and the turn is re-run on the reasoning model.
- * That costs one extra cheap call and guarantees the report is never written by
- * the small model.
+ * itself as the last one by not calling a tool. So the worker is given one
+ * extra tool, ready_to_report, and told to call it instead of writing the
+ * report: that turn is a few output tokens rather than a full draft, and the
+ * turn is then re-run on the reasoning model. A worker that ignores the
+ * instruction and writes a report anyway still has it discarded and re-run the
+ * same way, so the report is never written by the small model.
+ *
+ * The extra tool and the note about it are sent to the worker only. Each model
+ * keeps its own prompt cache, so this costs neither of them a cache miss, and
+ * the reasoning model never sees a tool that would tempt it into a round trip
+ * before a report it could simply write.
  */
 const DEFAULT_WORKER_MODEL = "claude-haiku-4-5";
+
+const READY_TOOL = "ready_to_report";
+
+const WORKER_READY_TOOL = {
+  name: READY_TOOL,
+  description: "Call this, alone, when the evidence-gathering is complete and the next thing to do is write the report — instead of writing it. The report is written by another model from everything already in this conversation.",
+  input_schema: { type: "object", properties: {} }
+};
+
+const WORKER_NOTE = `
+
+You are handling the mechanical steps of this investigation: reading tool results
+and choosing the next lookups. You do not write the report. When there is nothing
+left worth looking up and you would otherwise write the Findings and Assessment,
+call ${READY_TOOL} on its own instead, with no other text.`;
+
+/**
+ * The worker's answer to a turn: "report" when it wants the write-up (it called
+ * ready_to_report alone, or ended without calling a tool at all), otherwise the
+ * response with any ready_to_report call dropped — it asked for more lookups in
+ * the same breath, so those run and it gets another turn. Dropped rather than
+ * answered, because the reasoning model has no such tool and must never meet
+ * one in the history.
+ */
+function readWorkerTurn(data) {
+  if (data.stop_reason !== "tool_use") return "report";
+  const content = data.content || [];
+  const calls = content.filter(b => b.type === "tool_use");
+  if (!calls.some(c => c.name === READY_TOOL)) return data;
+  if (calls.every(c => c.name === READY_TOOL)) return "report";
+  return { ...data, content: content.filter(b => !(b.type === "tool_use" && b.name === READY_TOOL)) };
+}
 
 /** True when this turn's input ends with images the model has not seen before. */
 function turnHasNewImages(messages) {
@@ -1178,6 +1217,7 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
     pruneAgentImages(messages);
 
     const buildBody = forModel => {
+      const worker = forModel !== model;
       const b = {
         model: forModel,
         max_tokens: 8000,
@@ -1196,12 +1236,12 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
          * marker; the conversation tail grows every turn and is left to the
          * top-level automatic breakpoint, which walks forward as it grows.
          */
-        system: [{ type: "text", text: AGENT_SYSTEM, cache_control: { type: "ephemeral" } }],
+        system: [{ type: "text", text: worker ? AGENT_SYSTEM + WORKER_NOTE : AGENT_SYSTEM, cache_control: { type: "ephemeral" } }],
         // 5-minute TTL (the default). A read refreshes the timer, and agent turns
         // take seconds, so the entry stays warm for a whole run; the 1-hour TTL
         // would only pay the 2x write premium for a window nothing here needs.
         cache_control: { type: "ephemeral" },
-        tools: AGENT_TOOLS,
+        tools: worker ? [...AGENT_TOOLS, WORKER_READY_TOOL] : AGENT_TOOLS,
         messages
       };
       // Haiku 4.5 predates adaptive thinking and the effort control; sending
@@ -1219,14 +1259,19 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
 
     meterStep(meter, onEvent, body.model, data.usage);
 
-    // The worker has stopped calling tools, so this turn is the write-up. Hand
-    // it back and let the reasoning model produce the answer.
-    if (body.model !== model && data.stop_reason !== "tool_use") {
-      onEvent({ type: "retry", text:
-        `${body.model} finished the mechanical work — handing the write-up to ${model}.` });
-      body = buildBody(model);
-      data = await callClaude(apiKey, body, onEvent);
-      meterStep(meter, onEvent, body.model, data.usage);
+    // The worker has asked for the write-up, or stopped calling tools, so this
+    // turn is the report. Hand it back and let the reasoning model produce it.
+    if (body.model !== model) {
+      const turn = readWorkerTurn(data);
+      if (turn === "report") {
+        onEvent({ type: "retry", text:
+          `${body.model} finished the mechanical work — handing the write-up to ${model}.` });
+        body = buildBody(model);
+        data = await callClaude(apiKey, body, onEvent);
+        meterStep(meter, onEvent, body.model, data.usage);
+      } else {
+        data = turn;
+      }
     }
 
 
