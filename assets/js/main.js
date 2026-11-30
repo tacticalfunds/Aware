@@ -52,6 +52,8 @@ function cacheEls() {
   els.chatMessages = document.getElementById("chatMessages");
   els.chatForm = document.getElementById("chatForm");
   els.chatInput = document.getElementById("chatInput");
+  els.sendBtn = document.getElementById("sendBtn");
+  els.stopBtn = document.getElementById("stopBtn");
   els.modeBadge = document.getElementById("modeBadge");
   els.settingsBtn = document.getElementById("settingsBtn");
   els.settingsModal = document.getElementById("settingsModal");
@@ -492,6 +494,9 @@ function renderEntityBoard(board) {
 function wireChat() {
   els.chatForm.addEventListener("submit", async e => {
     e.preventDefault();
+    // One investigation at a time: a second send would interleave two runs in
+    // one history. The text stays in the box for when this one finishes.
+    if (state.run) return;
     const text = els.chatInput.value.trim();
     if (!text && !state.attachedImages.length) return;
     els.chatInput.value = "";
@@ -503,6 +508,13 @@ function wireChat() {
       state.attachedImages
     );
     await handleUserQuery(text);
+  });
+
+  els.stopBtn.addEventListener("click", () => {
+    if (!state.run) return;
+    els.stopBtn.disabled = true;
+    els.stopBtn.textContent = "Stopping…";
+    state.run.abort();
   });
 
   wireAttach();
@@ -766,7 +778,10 @@ async function runAgentTask(text, images) {
   // numbering the agent is given in the task text.
   if (typeof setInvestigationMetadata === "function") setInvestigationMetadata(images);
 
-  const trace = createTraceBubble();
+  const kind = images.length ? "image" : "lookup";
+  const trace = createTraceBubble(kind);
+  const run = new AbortController();
+  setRunning(run);
   try {
     await runInvestigation({
       apiKey: state.apiKey,
@@ -780,27 +795,161 @@ async function runAgentTask(text, images) {
       onEvent: ev => trace.push(ev),
       history: state.agentHistory,
       onManualRequest: req => trace.requestManual(req),
-      onVisual: spec => trace.showVisual(spec)
+      onVisual: spec => trace.showVisual(spec),
+      signal: run.signal
     });
   } catch (err) {
     trace.push({ type: "error", text: err.message || String(err) });
   }
+  setRunning(null);
   trace.finish();
 }
 
+/** Swaps Send for Stop while a run is going. */
+function setRunning(run) {
+  state.run = run;
+  els.sendBtn.hidden = !!run;
+  els.stopBtn.hidden = !run;
+  els.stopBtn.disabled = false;
+  els.stopBtn.textContent = "■ Stop";
+}
+
+/* ---------------- Run progress and time estimate ---------------- */
+
+/*
+ * How long a run will take is mostly how many steps it needs times how long a
+ * step takes. Step time is measured live from this run. Step count cannot be
+ * known in advance, so it starts from a typical figure for the kind of task —
+ * photo geolocations verify candidates and run long, lookups do not — and is
+ * replaced by the median of this browser's own recent runs once there are a
+ * few. Shown as a range, because lookups vary by tens of seconds and a precise
+ * countdown would be a promise the run cannot keep.
+ */
+const RUN_STEPS_KEY = "aware_run_steps";
+const TYPICAL_STEPS = { image: 18, lookup: 8 };
+const TYPICAL_STEP_MS = 12000;
+
+function pastRunSteps() {
+  try { return JSON.parse(localStorage.getItem(RUN_STEPS_KEY) || "{}"); } catch { return {}; }
+}
+
+function expectedSteps(kind) {
+  const seen = (pastRunSteps()[kind] || []).slice().sort((a, b) => a - b);
+  return seen.length >= 3 ? seen[Math.floor(seen.length / 2)] : TYPICAL_STEPS[kind];
+}
+
+function recordRunSteps(kind, steps) {
+  try {
+    const all = pastRunSteps();
+    all[kind] = [...(all[kind] || []), steps].slice(-10);
+    localStorage.setItem(RUN_STEPS_KEY, JSON.stringify(all));
+  } catch { /* private mode: the estimate just stays on the typical figure */ }
+}
+
+function fmtClock(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function fmtRemaining(ms) {
+  const lo = ms * 0.7, hi = ms * 1.4;
+  if (hi < 60000) return "under a minute left";
+  const m = x => Math.max(1, Math.round(x / 60000));
+  return m(lo) === m(hi) ? `~${m(hi)} min left` : `~${m(lo)}–${m(hi)} min left`;
+}
+
+const PHASE_LABEL = {
+  planning: "Planning",
+  thinking: "Reading results",
+  lookups: "Running lookups",
+  writing: "Writing the report",
+  waiting: "Waiting for you"
+};
+
+/** The status strip at the top of a trace: phase, step, elapsed, cost, time left. */
+function createProgress(root, kind) {
+  root.innerHTML =
+    `<div class="progress-line"><span class="progress-phase">🔎 Starting…</span></div>` +
+    `<div class="progress-meta"></div>` +
+    `<div class="progress-bar"><span></span></div>`;
+  const phaseEl = root.querySelector(".progress-phase");
+  const metaEl = root.querySelector(".progress-meta");
+  const barEl = root.querySelector(".progress-bar span");
+
+  const started = Date.now();
+  let step = 0, phase = "planning", detail = "", cost = 0;
+  let expected = expectedSteps(kind);
+  // Time spent waiting on the user is not step time, or one slow paste would
+  // inflate every later estimate.
+  let pausedMs = 0, pausedAt = null, ended = null;
+
+  const activeMs = () => (ended || Date.now()) - started - pausedMs -
+    (pausedAt ? (ended || Date.now()) - pausedAt : 0);
+
+  const render = () => {
+    const label = PHASE_LABEL[phase] || phase;
+    phaseEl.textContent = `${phase === "waiting" ? "⏸" : "🔎"} ${label}${detail ? `: ${detail}` : ""}`;
+    if (ended) return;
+    if (step >= expected - 1 && phase !== "writing") expected = step + 2;
+    const perStep = step > 0 ? activeMs() / step : TYPICAL_STEP_MS;
+    const left = phase === "writing" ? perStep : Math.max(1, expected - step) * perStep;
+    const eta = phase === "waiting" ? "paused" : fmtRemaining(left);
+    metaEl.textContent =
+      `Step ${step + 1} · ⏱ ${fmtClock(Date.now() - started)}` +
+      (cost ? ` · ~${fmtMoney(cost)} so far` : "") + ` · ${eta}`;
+    barEl.style.width = `${Math.min(95, ((step + (phase === "writing" ? 0.8 : 0.3)) / expected) * 100)}%`;
+  };
+  const ticker = setInterval(render, 1000);
+  render();
+
+  return {
+    update(ev) {
+      if (ev.type === "progress") {
+        step = ev.step;
+        phase = ev.phase;
+        detail = ev.phase === "lookups" && ev.tools?.length
+          ? `${ev.tools.length} — ${[...new Set(ev.tools)].slice(0, 3).join(", ")}${ev.tools.length > 3 ? "…" : ""}`
+          : "";
+      } else if (ev.type === "usage" && ev.running != null) {
+        cost = ev.running;
+      }
+      render();
+    },
+    waiting(on) {
+      if (on && !pausedAt) { pausedAt = Date.now(); phase = "waiting"; detail = ""; }
+      if (!on && pausedAt) { pausedMs += Date.now() - pausedAt; pausedAt = null; phase = "lookups"; }
+      render();
+    },
+    finish(outcome) {
+      if (pausedAt) this.waiting(false);
+      ended = Date.now();
+      clearInterval(ticker);
+      if (outcome === "done") recordRunSteps(kind, step + 1);
+      const word = { done: "✅ Investigation complete", stopped: "⏹ Stopped", error: "⚠️ Ended with an error" }[outcome];
+      phaseEl.textContent = word;
+      metaEl.textContent = `${step + 1} step${step ? "s" : ""} · ⏱ ${fmtClock(ended - started)}` +
+        (cost ? ` · ~${fmtMoney(cost)}` : "");
+      barEl.style.width = outcome === "done" ? "100%" : barEl.style.width;
+      root.classList.add(`progress-${outcome}`);
+    }
+  };
+}
+
 /** A live-updating bubble showing each step the agent takes. */
-function createTraceBubble() {
+function createTraceBubble(kind = "lookup") {
   const id = `msg-${++msgCounter}`;
   const wrap = document.createElement("div");
   wrap.className = "msg msg-bot msg-trace";
   wrap.id = id;
-  wrap.innerHTML = `<div class="trace-status">🔎 Investigating…</div><div class="trace-steps"></div>`;
+  wrap.innerHTML = `<div class="trace-status"></div><div class="trace-steps"></div>`;
   els.chatMessages.appendChild(wrap);
   scrollChatToBottom();
 
   const steps = wrap.querySelector(".trace-steps");
-  const status = wrap.querySelector(".trace-status");
+  const progress = createProgress(wrap.querySelector(".trace-status"), kind);
   let boardNode = null;
+  let outcome = "done";
+  const openCards = new Set();
 
   const add = html => {
     const d = document.createElement("div");
@@ -812,7 +961,15 @@ function createTraceBubble() {
 
   return {
     push(ev) {
+      progress.update(ev);
       switch (ev.type) {
+        case "stopped":
+          outcome = "stopped";
+          // A handoff card left open would invite a paste that goes nowhere.
+          for (const close of openCards) close();
+          add(`<div class="trace-retry">⏹ Stopped by you. Everything found so far is kept above and ` +
+            `nothing more is billed. Say <strong>continue</strong> to resume from here.</div>`);
+          break;
         case "thinking":
           add(`<details class="trace-thinking"><summary>Reasoning</summary><div>${mdLiteToHtml(ev.text)}</div></details>`);
           break;
@@ -901,6 +1058,7 @@ function createTraceBubble() {
           add(`<div class="trace-retry">↻ ${escapeHtml(ev.text)}</div>`);
           break;
         case "error":
+          outcome = "error";
           add(`<div class="trace-result err">Error: ${escapeHtml(ev.text)}</div>`);
           break;
       }
@@ -922,7 +1080,7 @@ function createTraceBubble() {
      * (or {skipped:true}), which the agent receives as the tool's result.
      */
     requestManual(req) {
-      status.textContent = "⏸ Waiting for you";
+      progress.waiting(true);
       return new Promise(resolve => {
         const card = document.createElement("div");
         card.className = "manual-request";
@@ -961,11 +1119,14 @@ function createTraceBubble() {
         skip.textContent = "Skip this";
 
         const done = value => {
+          openCards.delete(close);
           ta.disabled = submit.disabled = skip.disabled = true;
           card.classList.add("resolved");
-          status.textContent = "🔎 Investigating…";
+          progress.waiting(false);
           resolve(value);
         };
+        const close = () => done({ skipped: true });
+        openCards.add(close);
         submit.addEventListener("click", () => {
           const text = ta.value.trim();
           if (!text) { ta.focus(); return; }
@@ -985,7 +1146,7 @@ function createTraceBubble() {
       });
     },
     finish() {
-      status.textContent = "🔎 Investigation complete";
+      progress.finish(outcome);
       scrollChatToBottom();
     }
   };

@@ -258,6 +258,41 @@ a { color: var(--accent); text-decoration: none; }
   color: var(--accent-strong);
   margin-bottom: 8px;
 }
+/* Run progress: phase, then step / elapsed / cost / time left, then a bar. */
+/* Stays in view while the trace grows beneath it. */
+.msg-trace .trace-status {
+  position: sticky;
+  top: -10px;
+  z-index: 2;
+  margin: -10px -14px 8px;
+  padding: 10px 14px 8px;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border-soft);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.progress-line { overflow-wrap: anywhere; }
+.progress-meta {
+  margin-top: 2px;
+  font-weight: 400;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+.progress-bar {
+  margin-top: 6px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--border-soft);
+  overflow: hidden;
+}
+.progress-bar span {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 0.6s ease;
+}
+.progress-stopped .progress-bar span { background: var(--text-faint); }
+.progress-error .progress-bar span { background: var(--danger); }
 .trace-step { margin-bottom: 7px; font-size: calc(var(--chat-fs, 14px) - 1.5px); }
 .trace-tool code {
   font-size: 11px;
@@ -753,6 +788,18 @@ a { color: var(--accent); text-decoration: none; }
 @media (hover: hover) {
   .chat-input-row button:hover { background: var(--accent-strong); }
 }
+/* Replaces Send while an investigation runs. */
+.chat-input-row button.stop-btn {
+  background: transparent;
+  color: var(--danger);
+  border: 1px solid var(--danger);
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .chat-input-row button.stop-btn:hover { background: rgba(239, 107, 107, 0.12); }
+}
+.chat-input-row button.stop-btn:disabled { opacity: 0.6; cursor: default; }
+.chat-input-row button[hidden] { display: none; }
 
 /* ---------- Directory panel ---------- */
 

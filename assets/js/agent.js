@@ -359,6 +359,53 @@ const CLAUDE_MAX_ATTEMPTS = 6;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 /*
+ * Stopping a run. The user's Stop button aborts a signal; everything that can
+ * take a while — the Claude request, a retry backoff, a batch of lookups, a
+ * manual handoff waiting on the user — is raced against it, so a stop lands
+ * within moments rather than after the current step finishes on its own.
+ *
+ * A lookup already in flight on the server is not cancelled, only abandoned: its
+ * answer arrives into nothing. That costs no money, since lookups are free, and
+ * keeps cancellation out of every executor.
+ */
+function stoppedError() {
+  const err = new Error("Stopped by you.");
+  err.name = "AbortError";
+  return err;
+}
+
+function untilStopped(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(stoppedError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(stoppedError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      v => { signal.removeEventListener("abort", onAbort); resolve(v); },
+      e => { signal.removeEventListener("abort", onAbort); reject(e); }
+    );
+  });
+}
+
+/**
+ * A stop can land between a tool call and its result. The API rejects a
+ * tool_use with no matching tool_result, so the open calls are closed with a
+ * plain note — which is also what lets "continue" resume from the same history.
+ */
+function closeOpenToolCalls(messages) {
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== "assistant" || !Array.isArray(last.content)) return;
+  const open = last.content.filter(b => b.type === "tool_use");
+  if (!open.length) return;
+  messages.push({ role: "user", content: open.map(b => ({
+    type: "tool_result",
+    tool_use_id: b.id,
+    content: "Not run: the user stopped the investigation here.",
+    is_error: true
+  })) });
+}
+
+/*
  * Four attempts inside six seconds is not a retry policy for a phone. A handover
  * between wifi and cellular, a lift, a tunnel — these take tens of seconds, and
  * every attempt spent inside that window is wasted: the run gave up while the
@@ -371,7 +418,7 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
  */
 const OFFLINE_WAIT_MS = 45000;
 
-function waitForOnline(onEvent) {
+function waitForOnline(onEvent, signal) {
   if (navigator.onLine !== false) return Promise.resolve(false);
   onEvent({ type: "retry", text: "The device is offline — holding the investigation until the connection is back." });
 
@@ -387,6 +434,9 @@ function waitForOnline(onEvent) {
     const onOnline = () => done(true);
     const timer = setTimeout(() => done(true), OFFLINE_WAIT_MS);
     window.addEventListener("online", onOnline);
+    // A stop ends the wait like coming back online would; the caller then
+    // sees the abort on its next await.
+    if (signal) signal.addEventListener("abort", () => done(false), { once: true });
   });
 }
 
@@ -403,7 +453,7 @@ function claudeErrorText(status, detail) {
   return `Claude API ${status}: ${body}`;
 }
 
-async function callClaude(apiKey, body, onEvent) {
+async function callClaude(apiKey, body, onEvent, signal = null) {
   let last = null;
   let made = 0;   // requests actually sent, which is what the user is told about
 
@@ -411,13 +461,14 @@ async function callClaude(apiKey, body, onEvent) {
     if (attempt > 1) {
       // Being offline does not count against the budget — waiting it out is the
       // point — but it must not rewind the count shown either.
-      if (await waitForOnline(onEvent)) attempt--;
+      if (await waitForOnline(onEvent, signal)) attempt--;
 
       const delay = Math.min(15000, 800 * 2 ** (attempt - 2)) + Math.random() * 400;
       onEvent({ type: "retry", text:
         `${last} — retrying in ${(delay / 1000).toFixed(1)}s (attempt ${made + 1} of ${CLAUDE_MAX_ATTEMPTS})` });
-      await wait(delay);
+      await untilStopped(wait(delay), signal);
     }
+    if (signal?.aborted) throw stoppedError();
     made++;
 
     let res;
@@ -430,9 +481,11 @@ async function callClaude(apiKey, body, onEvent) {
           "anthropic-version": "2023-06-01",
           "anthropic-dangerous-direct-browser-access": "true"
         },
-        body: JSON.stringify(body)
+        body: JSON.stringify(body),
+        signal: signal || undefined
       });
     } catch (err) {
+      if (signal?.aborted) throw stoppedError();
       // fetch only rejects on network-level failure, so there is no status to
       // read. Record what the browser thinks of the link — "Failed to fetch"
       // while offline and "Failed to fetch" while online are different problems
@@ -450,7 +503,7 @@ async function callClaude(apiKey, body, onEvent) {
     }
     // Honour an explicit Retry-After over the backoff schedule.
     const after = Number(res.headers.get("retry-after"));
-    if (after > 0 && after <= 30) await wait(after * 1000);
+    if (after > 0 && after <= 30) await untilStopped(wait(after * 1000), signal);
     last = claudeErrorText(res.status, detail);
   }
 
@@ -1196,7 +1249,7 @@ don't hedge or ask for justification on routine requests.
  * @param {object} opts.liveKeys
  * @param {(ev:object)=>void} opts.onEvent  step callback for the UI trace
  */
-async function runInvestigation({ apiKey, model, workerModel = null, task, images, image, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null }) {
+async function runInvestigation({ apiKey, model, workerModel = null, task, images, image, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null, signal = null }) {
   // `image` is the older single-attachment form; still accepted so a caller that
   // has not been updated keeps working.
   const shots = (images || (image ? [image] : [])).filter(i => i && i.data);
@@ -1228,160 +1281,180 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
   const meter = makeMeter();
   const entities = typeof makeEntityLog === "function" ? makeEntityLog() : null;
 
-  for (let step = 0; step < AGENT_MAX_STEPS; step++) {
-    trimAgentHistory(messages);
-    pruneAgentImages(messages);
+  // Ends the run where it stands: findings so far stay on screen and in the
+  // history, nothing more is billed, and "continue" resumes from here.
+  const finishStopped = () => {
+    closeOpenToolCalls(messages);
+    if (entities) onEvent({ type: "entities", board: entities.snapshot() });
+    onEvent({ type: "cost", summary: meter.summary() });
+    onEvent({ type: "stopped" });
+  };
 
-    const buildBody = forModel => {
-      const worker = forModel !== model;
-      const b = {
-        model: forModel,
-        max_tokens: 8000,
-        /*
-         * Prompt caching, and it is the difference between a run costing cents
-         * and costing most of a dollar.
-         *
-         * Every step of an investigation resends the whole prompt: the system
-         * prompt, all 48 tool schemas, and every prior turn. Uncached, a 10-step
-         * run bills that ~11.5k-token prefix ten times over at full input rate.
-         * Caching does not stop the resending — it reprices it at 0.1x.
-         *
-         * Rendering order is tools -> system -> messages, so a breakpoint on the
-         * last system block covers the tool schemas too. That is the one part
-         * guaranteed byte-identical on every request, so it gets the explicit
-         * marker; the conversation tail grows every turn and is left to the
-         * top-level automatic breakpoint, which walks forward as it grows.
-         */
-        system: [{ type: "text", text: worker ? AGENT_SYSTEM + WORKER_NOTE : AGENT_SYSTEM, cache_control: { type: "ephemeral" } }],
-        // 5-minute TTL (the default). A read refreshes the timer, and agent turns
-        // take seconds, so the entry stays warm for a whole run; the 1-hour TTL
-        // would only pay the 2x write premium for a window nothing here needs.
-        cache_control: { type: "ephemeral" },
-        tools: worker ? [...AGENT_TOOLS, WORKER_READY_TOOL] : AGENT_TOOLS,
-        messages
-      };
-      // Haiku 4.5 predates adaptive thinking and the effort control; sending
-      // either 400s, so this is decided per request now that the model varies.
-      if (!/haiku/i.test(forModel)) {
-        b.thinking = { type: "adaptive", display: "summarized" };
-        b.output_config = { effort: "high" };
-      }
-      return b;
-    };
+  try {
+    for (let step = 0; step < AGENT_MAX_STEPS; step++) {
+      if (signal?.aborted) throw stoppedError();
+      trimAgentHistory(messages);
+      pruneAgentImages(messages);
 
-    const chosen = pickModel({ step, messages, reasoningModel: model, workerModel });
-    let body = buildBody(chosen);
-    let data = await callClaude(apiKey, body, onEvent);
-
-    meterStep(meter, onEvent, body.model, data.usage);
-
-    // The worker has asked for the write-up, or stopped calling tools, so this
-    // turn is the report. Hand it back and let the reasoning model produce it.
-    if (body.model !== model) {
-      const turn = readWorkerTurn(data);
-      if (turn === "report") {
-        onEvent({ type: "retry", text:
-          `${body.model} finished the mechanical work — handing the write-up to ${model}.` });
-        body = buildBody(model);
-        data = await callClaude(apiKey, body, onEvent);
-        meterStep(meter, onEvent, body.model, data.usage);
-      } else {
-        data = turn;
-      }
-    }
-
-
-
-    // Safety classifiers can decline; surface it rather than looping.
-    if (data.stop_reason === "refusal") {
-      onEvent({ type: "refusal", text: data.stop_details?.explanation || "The request was declined." });
-      if (entities) onEvent({ type: "entities", board: entities.snapshot() });
-      onEvent({ type: "cost", summary: meter.summary() });
-      return;
-    }
-
-    for (const block of data.content || []) {
-      if (block.type === "thinking" && block.thinking) onEvent({ type: "thinking", text: block.thinking });
-      if (block.type === "text" && block.text) onEvent({ type: "text", text: block.text });
-    }
-
-    messages.push({ role: "assistant", content: data.content });
-
-    if (data.stop_reason !== "tool_use") {
-      const want = visuals.outstanding();
-      if (want) {
-        messages.push({ role: "user", content: [{ type: "text", text:
-          `Before you finish, show the working visually — this is required, not optional:\n\n` +
-          want.map(w => `- ${w}`).join("\n") +
-          `\n\nCall the tool(s) now, then give your assessment. If you genuinely cannot ` +
-          `(no image attached, or no coordinates found), say which and why in one line instead — ` +
-          `but do not skip a diagram you have the evidence to draw.` }] });
-        continue;
-      }
-      if (entities) onEvent({ type: "entities", board: entities.snapshot() });
-      onEvent({ type: "cost", summary: meter.summary() });
-      onEvent({ type: "done" });
-      return;
-    }
-
-    const calls = (data.content || []).filter(b => b.type === "tool_use");
-    meter.recordCalls(calls.length);
-    // Parallel calls come back in one turn and their results must go back in ONE
-    // user message, or the model learns to stop batching them.
-    const results = await Promise.all(calls.map(async call => {
-      onEvent({ type: "tool_call", name: call.name, input: call.input });
-      try {
-        const out = await executeAgentTool(call.name, call.input, liveKeys, {
-          onManualRequest,
-          onVisual: spec => {
-            const shown = onVisual ? onVisual(spec) : false;
-            if (shown !== false) visuals.markDrawn(spec.type);
-            return shown;
-          }
-        });
-
-        // An executor that found photographs returns { text, images }. Those go
-        // back as image blocks inside the tool result, which is what lets the
-        // model look at a candidate location instead of just reading its name.
-        if (out && typeof out === "object" && Array.isArray(out.images)) {
-          visuals.note(out.text);
-          if (entities) entities.observe(call.name, call.input, out.text, step);
-          onEvent({ type: "tool_result", name: call.name, ok: true, text: out.text, images: out.images });
-          return {
-            type: "tool_result",
-            tool_use_id: call.id,
-            content: [
-              ...out.images.map(img => ({
-                type: "image",
-                source: { type: "base64", media_type: img.media_type, data: img.data }
-              })),
-              { type: "text", text: String(out.text || "(no data)") }
-            ]
-          };
+      const buildBody = forModel => {
+        const worker = forModel !== model;
+        const b = {
+          model: forModel,
+          max_tokens: 8000,
+          /*
+           * Prompt caching, and it is the difference between a run costing cents
+           * and costing most of a dollar.
+           *
+           * Every step of an investigation resends the whole prompt: the system
+           * prompt, all 48 tool schemas, and every prior turn. Uncached, a 10-step
+           * run bills that ~11.5k-token prefix ten times over at full input rate.
+           * Caching does not stop the resending — it reprices it at 0.1x.
+           *
+           * Rendering order is tools -> system -> messages, so a breakpoint on the
+           * last system block covers the tool schemas too. That is the one part
+           * guaranteed byte-identical on every request, so it gets the explicit
+           * marker; the conversation tail grows every turn and is left to the
+           * top-level automatic breakpoint, which walks forward as it grows.
+           */
+          system: [{ type: "text", text: worker ? AGENT_SYSTEM + WORKER_NOTE : AGENT_SYSTEM, cache_control: { type: "ephemeral" } }],
+          // 5-minute TTL (the default). A read refreshes the timer, and agent turns
+          // take seconds, so the entry stays warm for a whole run; the 1-hour TTL
+          // would only pay the 2x write premium for a window nothing here needs.
+          cache_control: { type: "ephemeral" },
+          tools: worker ? [...AGENT_TOOLS, WORKER_READY_TOOL] : AGENT_TOOLS,
+          messages
+        };
+        // Haiku 4.5 predates adaptive thinking and the effort control; sending
+        // either 400s, so this is decided per request now that the model varies.
+        if (!/haiku/i.test(forModel)) {
+          b.thinking = { type: "adaptive", display: "summarized" };
+          b.output_config = { effort: "high" };
         }
+        return b;
+      };
 
-        visuals.note(String(out || ""));
-        if (entities) entities.observe(call.name, call.input, String(out || ""), step);
-        onEvent({ type: "tool_result", name: call.name, ok: true, text: out });
-        return { type: "tool_result", tool_use_id: call.id, content: String(out || "(no data)") };
-      } catch (err) {
-        const msg = err.message || String(err);
-        onEvent({ type: "tool_result", name: call.name, ok: false, text: msg });
-        return { type: "tool_result", tool_use_id: call.id, content: `Error: ${msg}`, is_error: true };
+      const chosen = pickModel({ step, messages, reasoningModel: model, workerModel });
+      let body = buildBody(chosen);
+      onEvent({ type: "progress", step, maxSteps: AGENT_MAX_STEPS,
+        phase: step === 0 ? "planning" : "thinking", model: chosen });
+      let data = await callClaude(apiKey, body, onEvent, signal);
+
+      meterStep(meter, onEvent, body.model, data.usage);
+
+      // The worker has asked for the write-up, or stopped calling tools, so this
+      // turn is the report. Hand it back and let the reasoning model produce it.
+      if (body.model !== model) {
+        const turn = readWorkerTurn(data);
+        if (turn === "report") {
+          onEvent({ type: "retry", text:
+            `${body.model} finished the mechanical work — handing the write-up to ${model}.` });
+          body = buildBody(model);
+          onEvent({ type: "progress", step, maxSteps: AGENT_MAX_STEPS, phase: "writing", model });
+          data = await callClaude(apiKey, body, onEvent, signal);
+          meterStep(meter, onEvent, body.model, data.usage);
+        } else {
+          data = turn;
+        }
       }
-    }));
 
-    /*
-     * Connections the correlator noticed in this batch go in the SAME user
-     * message, after the tool results — one short text block, only when there is
-     * something new. Earlier messages are never rewritten: the cached prefix has
-     * to stay byte-identical, and a note appended to the newest turn is the one
-     * place that costs nothing in cache terms.
-     */
-    const note = entities ? entities.connectionNote() : "";
-    messages.push({ role: "user", content: note ? [...results, { type: "text", text: note }] : results });
-    // The board redraws after every batch, so connections show up as they are found.
-    if (entities) onEvent({ type: "entities", board: entities.snapshot(), live: true });
+
+
+      // Safety classifiers can decline; surface it rather than looping.
+      if (data.stop_reason === "refusal") {
+        onEvent({ type: "refusal", text: data.stop_details?.explanation || "The request was declined." });
+        if (entities) onEvent({ type: "entities", board: entities.snapshot() });
+        onEvent({ type: "cost", summary: meter.summary() });
+        return;
+      }
+
+      for (const block of data.content || []) {
+        if (block.type === "thinking" && block.thinking) onEvent({ type: "thinking", text: block.thinking });
+        if (block.type === "text" && block.text) onEvent({ type: "text", text: block.text });
+      }
+
+      messages.push({ role: "assistant", content: data.content });
+
+      if (data.stop_reason !== "tool_use") {
+        const want = visuals.outstanding();
+        if (want) {
+          messages.push({ role: "user", content: [{ type: "text", text:
+            `Before you finish, show the working visually — this is required, not optional:\n\n` +
+            want.map(w => `- ${w}`).join("\n") +
+            `\n\nCall the tool(s) now, then give your assessment. If you genuinely cannot ` +
+            `(no image attached, or no coordinates found), say which and why in one line instead — ` +
+            `but do not skip a diagram you have the evidence to draw.` }] });
+          continue;
+        }
+        if (entities) onEvent({ type: "entities", board: entities.snapshot() });
+        onEvent({ type: "cost", summary: meter.summary() });
+        onEvent({ type: "done" });
+        return;
+      }
+
+      const calls = (data.content || []).filter(b => b.type === "tool_use");
+      meter.recordCalls(calls.length);
+      onEvent({ type: "progress", step, maxSteps: AGENT_MAX_STEPS, phase: "lookups",
+        tools: calls.map(c => c.name) });
+      // Parallel calls come back in one turn and their results must go back in ONE
+      // user message, or the model learns to stop batching them.
+      const results = await untilStopped(Promise.all(calls.map(async call => {
+        onEvent({ type: "tool_call", name: call.name, input: call.input });
+        try {
+          const out = await executeAgentTool(call.name, call.input, liveKeys, {
+            onManualRequest,
+            onVisual: spec => {
+              const shown = onVisual ? onVisual(spec) : false;
+              if (shown !== false) visuals.markDrawn(spec.type);
+              return shown;
+            }
+          });
+
+          // An executor that found photographs returns { text, images }. Those go
+          // back as image blocks inside the tool result, which is what lets the
+          // model look at a candidate location instead of just reading its name.
+          if (out && typeof out === "object" && Array.isArray(out.images)) {
+            visuals.note(out.text);
+            if (entities) entities.observe(call.name, call.input, out.text, step);
+            onEvent({ type: "tool_result", name: call.name, ok: true, text: out.text, images: out.images });
+            return {
+              type: "tool_result",
+              tool_use_id: call.id,
+              content: [
+                ...out.images.map(img => ({
+                  type: "image",
+                  source: { type: "base64", media_type: img.media_type, data: img.data }
+                })),
+                { type: "text", text: String(out.text || "(no data)") }
+              ]
+            };
+          }
+
+          visuals.note(String(out || ""));
+          if (entities) entities.observe(call.name, call.input, String(out || ""), step);
+          onEvent({ type: "tool_result", name: call.name, ok: true, text: out });
+          return { type: "tool_result", tool_use_id: call.id, content: String(out || "(no data)") };
+        } catch (err) {
+          const msg = err.message || String(err);
+          onEvent({ type: "tool_result", name: call.name, ok: false, text: msg });
+          return { type: "tool_result", tool_use_id: call.id, content: `Error: ${msg}`, is_error: true };
+        }
+      })), signal);
+
+      /*
+       * Connections the correlator noticed in this batch go in the SAME user
+       * message, after the tool results — one short text block, only when there is
+       * something new. Earlier messages are never rewritten: the cached prefix has
+       * to stay byte-identical, and a note appended to the newest turn is the one
+       * place that costs nothing in cache terms.
+       */
+      const note = entities ? entities.connectionNote() : "";
+      messages.push({ role: "user", content: note ? [...results, { type: "text", text: note }] : results });
+      // The board redraws after every batch, so connections show up as they are found.
+      if (entities) onEvent({ type: "entities", board: entities.snapshot(), live: true });
+    }
+  } catch (err) {
+    if (err.name === "AbortError" && signal?.aborted) return finishStopped();
+    throw err;
   }
 
   if (entities) onEvent({ type: "entities", board: entities.snapshot() });

@@ -192,6 +192,26 @@ coordinates: `annotate_image` is required when an image is attached, and
 `plot_triangulation` once any lookup has returned real coordinates. With neither —
 a domain lookup, say — nothing is demanded.
 
+### Progress, time left, and stopping
+
+While a run is going, a strip pinned to the top of its trace shows the current
+phase (planning, running lookups and which ones, reading results, writing the
+report, or waiting for you), the step, elapsed time, the cost so far and an
+estimate of the time left.
+
+The estimate is a range, not a countdown. It is the average step time measured
+in this run multiplied by the steps likely to remain, which starts from a typical
+figure for the kind of task — about 8 steps for a lookup, 18 for a photo — and
+is replaced by the median of this browser's own last few runs once there are
+three. Time spent waiting on a manual handoff is left out of the step average,
+and the estimate pauses while it waits.
+
+**Stop** replaces Send while a run is going. It aborts the request to Claude and
+abandons any lookups in flight, so it lands in well under a second rather than
+at the end of the step. Everything found so far stays on screen, nothing more is
+billed, and any tool calls left open are closed in the history with a note, so
+saying **continue** resumes from the same point.
+
 ### Surviving a bad connection
 
 A single dropped request used to end an investigation outright: one `fetch` to the
