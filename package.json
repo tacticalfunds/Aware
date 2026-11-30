@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node server.js",
     "codebook": "node tools/build-codebook.js",
-    "bundle": "node tools/build-bundle.js"
+    "bundle": "node tools/build-bundle.js",
+    "eval": "node eval/run.js",
+    "eval:score": "node eval/score.js"
   },
   "engines": {
     "node": ">=18"

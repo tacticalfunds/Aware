@@ -5,3 +5,4 @@ tools/parsed.json
 # Generated — rebuild with `npm run codebook` / `npm run bundle`
 aware-codebook.html
 aware-bundle.txt
+eval/results/

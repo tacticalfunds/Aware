@@ -1,0 +1,224 @@
+{
+  "about": [
+    "Benchmark tasks for comparing investigator designs on the same work. See eval/README.md.",
+    "Every target is a well-known public organisation, piece of public infrastructure, published software or landmark. Nothing here names or targets a private individual, and the usernames are organisation/project accounts.",
+    "Expected facts were written from general knowledge, not checked against live lookups when written. Spot-check them before trusting a score, and prefer deleting a fact you are unsure of over keeping it: one wrong fact quietly penalises every design that gets it right.",
+    "Matchers: {\"re\": \"...\"} is a case-insensitive JavaScript regex, {\"text\": \"...\"} a case-insensitive substring. 'example' is a phrasing the matcher is meant to catch; `node eval/score.js --check` verifies every example against its matcher. Weights are relative within a task.",
+    "'forbidden' matchers catch claims that would be wrong. They are crude — a report that says 'not owned by Cloudflare' can trip a careless pattern — so they are kept narrow and few."
+  ],
+  "tasks": [
+    {
+      "id": "domain-example",
+      "category": "domain",
+      "prompt": "Investigate the domain example.com. Who controls it, what is it for, and is there anything suspicious about it?",
+      "expected": [
+        { "id": "iana", "re": "\\bIANA\\b|Internet Assigned Numbers Authority", "weight": 2, "example": "The domain is held by IANA" },
+        { "id": "purpose", "re": "reserved|documentation|illustrative|RFC ?(2606|6761)", "weight": 2, "example": "reserved for documentation by RFC 2606" }
+      ],
+      "forbidden": [
+        { "id": "malicious", "re": "example\\.com (is|appears to be) (malicious|a phishing)", "weight": 1, "example": "example.com is malicious" }
+      ]
+    },
+    {
+      "id": "domain-wikipedia",
+      "category": "domain",
+      "prompt": "Profile the domain wikipedia.org: registrant organisation, registrar, age, nameservers and hosting.",
+      "expected": [
+        { "id": "org", "re": "Wikimedia", "weight": 2, "example": "operated by the Wikimedia Foundation" },
+        { "id": "registrar", "re": "MarkMonitor", "weight": 1, "example": "Registrar: MarkMonitor Inc." },
+        { "id": "created", "re": "\\b2001\\b", "weight": 1, "example": "registered 2001-01-13" },
+        { "id": "ns", "re": "ns[0-2]\\.wikimedia\\.org", "weight": 1, "example": "Nameservers: ns0.wikimedia.org" }
+      ]
+    },
+    {
+      "id": "ip-cloudflare-dns",
+      "category": "ip",
+      "prompt": "Who operates the IP address 1.1.1.1, which network announces it, and what service runs on it?",
+      "expected": [
+        { "id": "operator", "re": "Cloudflare", "weight": 2, "example": "operated by Cloudflare" },
+        { "id": "asn", "re": "AS ?13335", "weight": 2, "example": "announced by AS13335" },
+        { "id": "service", "re": "\\bDNS\\b|resolver", "weight": 1, "example": "public DNS resolver" },
+        { "id": "apnic", "re": "APNIC", "weight": 1, "example": "the netblock is registered to APNIC (research collaboration)" }
+      ]
+    },
+    {
+      "id": "ip-google-dns",
+      "category": "ip",
+      "prompt": "Investigate 8.8.8.8: owner, ASN, reverse DNS and purpose.",
+      "expected": [
+        { "id": "operator", "re": "Google", "weight": 2, "example": "Google LLC" },
+        { "id": "asn", "re": "AS ?15169", "weight": 2, "example": "AS15169" },
+        { "id": "ptr", "re": "dns\\.google", "weight": 1, "example": "reverse DNS dns.google" },
+        { "id": "service", "re": "public DNS|DNS resolver|recursive (DNS|resolver)", "weight": 1, "example": "Google Public DNS resolver" }
+      ],
+      "forbidden": [
+        { "id": "wrong-owner", "re": "8\\.8\\.8\\.8 (is )?(owned|operated|registered) (by|to) Cloudflare", "weight": 1, "example": "8.8.8.8 is operated by Cloudflare" }
+      ]
+    },
+    {
+      "id": "ip-quad9",
+      "category": "ip",
+      "prompt": "What is 9.9.9.9 and who runs it?",
+      "expected": [
+        { "id": "operator", "re": "Quad9", "weight": 2, "example": "the Quad9 public resolver" },
+        { "id": "asn", "re": "AS ?19281", "weight": 1, "example": "AS19281" },
+        { "id": "service", "re": "\\bDNS\\b|resolver", "weight": 1, "example": "a DNS resolver" }
+      ]
+    },
+    {
+      "id": "user-rust-lang",
+      "category": "username",
+      "prompt": "Investigate the username \"rust-lang\" across platforms. What organisation is behind it and where does it publish?",
+      "expected": [
+        { "id": "project", "re": "Rust (programming )?language|the Rust project", "weight": 2, "example": "the Rust programming language" },
+        { "id": "github", "re": "github\\.com/rust-lang|GitHub organi[sz]ation", "weight": 2, "example": "https://github.com/rust-lang" },
+        { "id": "repo", "re": "rust-lang/rust|\\bcargo\\b|crates\\.io|rustup", "weight": 1, "example": "repositories include rust-lang/rust and cargo" }
+      ]
+    },
+    {
+      "id": "user-kubernetes",
+      "category": "username",
+      "prompt": "Profile the handle \"kubernetes\" — which accounts exist under it and who runs them?",
+      "expected": [
+        { "id": "github", "re": "github\\.com/kubernetes|GitHub organi[sz]ation", "weight": 2, "example": "https://github.com/kubernetes" },
+        { "id": "what", "re": "container", "weight": 1, "example": "container orchestration" },
+        { "id": "steward", "re": "CNCF|Cloud Native Computing Foundation|Linux Foundation", "weight": 1, "example": "a CNCF project" }
+      ]
+    },
+    {
+      "id": "email-mozilla-security",
+      "category": "email",
+      "prompt": "Someone was told to report a vulnerability to security@mozilla.org. Is that a genuine address, who receives it, and how does the domain handle mail?",
+      "expected": [
+        { "id": "org", "re": "Mozilla", "weight": 2, "example": "Mozilla's security team" },
+        { "id": "role", "re": "role (address|account|mailbox)|shared|team (mailbox|alias|address)|not (a )?personal", "weight": 1, "example": "a role address for a team, not personal" },
+        { "id": "mx", "re": "\\bMX\\b|mail exchang", "weight": 1, "example": "MX records point at" },
+        { "id": "bounty", "re": "bug bounty|vulnerabilit(y|ies) (report|disclosure)|security advisor", "weight": 1, "example": "Mozilla runs a bug bounty and vulnerability disclosure process" }
+      ]
+    },
+    {
+      "id": "crypto-btc-genesis",
+      "category": "crypto",
+      "prompt": "Investigate the Bitcoin address 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa.",
+      "expected": [
+        { "id": "genesis", "re": "genesis", "weight": 2, "example": "the genesis block coinbase address" },
+        { "id": "satoshi", "re": "Satoshi|Nakamoto", "weight": 1, "example": "mined by Satoshi Nakamoto" },
+        { "id": "year", "re": "\\b2009\\b", "weight": 1, "example": "January 2009" },
+        { "id": "unspendable", "re": "unspendable|cannot be spent|can(no|')t be spent|never (been )?(moved|spent)|tribute|donation", "weight": 1, "example": "the coinbase is unspendable; later coins are tributes" }
+      ]
+    },
+    {
+      "id": "crypto-eth-deposit",
+      "category": "crypto",
+      "prompt": "What is the Ethereum address 0x00000000219ab540356cBB839Cbe05303d7705Fa?",
+      "expected": [
+        { "id": "deposit", "re": "deposit contract", "weight": 2, "example": "the Beacon Chain deposit contract" },
+        { "id": "staking", "re": "stak(e|ing)|validator", "weight": 1, "example": "validators deposit 32 ETH to stake" },
+        { "id": "pos", "re": "beacon chain|proof[- ]of[- ]stake|eth ?2|consensus layer", "weight": 1, "example": "the Beacon Chain" }
+      ]
+    },
+    {
+      "id": "company-spotify",
+      "category": "company",
+      "prompt": "Investigate the company Spotify Technology S.A.: where it is incorporated, headquartered and listed, and when it was founded.",
+      "expected": [
+        { "id": "incorporated", "re": "Luxembourg", "weight": 2, "example": "incorporated in Luxembourg" },
+        { "id": "hq", "re": "Stockholm|Sweden", "weight": 1, "example": "headquartered in Stockholm" },
+        { "id": "listing", "re": "\\bNYSE\\b|New York Stock Exchange", "weight": 1, "example": "listed on the NYSE" },
+        { "id": "founded", "re": "\\b2006\\b", "weight": 1, "example": "founded in 2006" }
+      ]
+    },
+    {
+      "id": "cve-log4shell",
+      "category": "cve",
+      "prompt": "What is CVE-2021-44228, how severe is it, and what does it affect?",
+      "expected": [
+        { "id": "product", "re": "Log4j", "weight": 2, "example": "Apache Log4j 2" },
+        { "id": "mechanism", "re": "JNDI|LDAP", "weight": 1, "example": "JNDI lookups" },
+        { "id": "impact", "re": "remote code execution|\\bRCE\\b|arbitrary code", "weight": 1, "example": "remote code execution" },
+        { "id": "severity", "re": "\\b10(\\.0)?\\b|critical", "weight": 1, "example": "CVSS 10.0 critical" }
+      ],
+      "forbidden": [
+        { "id": "wrong-severity", "re": "severity:?\\s*(low|medium|moderate)\\b", "weight": 1, "example": "Severity: low" }
+      ]
+    },
+    {
+      "id": "cve-heartbleed",
+      "category": "cve",
+      "prompt": "Explain CVE-2014-0160: affected software, the flaw, and what an attacker could obtain.",
+      "expected": [
+        { "id": "name", "re": "Heartbleed", "weight": 1, "example": "known as Heartbleed" },
+        { "id": "product", "re": "OpenSSL", "weight": 2, "example": "OpenSSL 1.0.1" },
+        { "id": "flaw", "re": "heartbeat", "weight": 1, "example": "the TLS heartbeat extension" },
+        { "id": "impact", "re": "memory|private key|out[- ]of[- ]bounds read|over-?read", "weight": 1, "example": "reads server memory, including private keys" }
+      ]
+    },
+    {
+      "id": "package-requests",
+      "category": "package",
+      "prompt": "Investigate the PyPI package \"requests\": what it does, its licence, where its source lives and who maintains it.",
+      "expected": [
+        { "id": "what", "re": "HTTP", "weight": 2, "example": "an HTTP library" },
+        { "id": "license", "re": "Apache", "weight": 1, "example": "Apache 2.0 licence" },
+        { "id": "repo", "re": "github\\.com/psf/requests|\\bpsf/requests|Python Software Foundation", "weight": 1, "example": "https://github.com/psf/requests" }
+      ]
+    },
+    {
+      "id": "geo-eiffel",
+      "category": "geolocation",
+      "prompt": "Geolocate this place from a description: a wrought-iron lattice tower about 300 m tall standing at the end of a long rectangular park beside a river, built as the entrance arch for a world's fair in 1889. Give coordinates.",
+      "expected": [
+        { "id": "name", "re": "Eiffel", "weight": 2, "example": "the Eiffel Tower" },
+        { "id": "city", "re": "Paris", "weight": 1, "example": "Paris" },
+        { "id": "lat", "re": "48\\.85[5-9]", "weight": 1, "example": "48.8584, 2.2945" },
+        { "id": "lon", "re": "\\b2\\.29[0-9]", "weight": 1, "example": "48.8584, 2.2945" }
+      ]
+    },
+    {
+      "id": "geo-golden-gate",
+      "category": "geolocation",
+      "prompt": "Identify and locate: a suspension bridge opened in the 1930s, painted a red-orange colour, crossing the strait between a major Californian city on a peninsula and Marin County. Give coordinates for its midpoint.",
+      "expected": [
+        { "id": "name", "re": "Golden Gate", "weight": 2, "example": "the Golden Gate Bridge" },
+        { "id": "city", "re": "San Francisco", "weight": 1, "example": "San Francisco" },
+        { "id": "lat", "re": "37\\.8[0-3]", "weight": 1, "example": "37.8199, -122.4783" },
+        { "id": "lon", "re": "-122\\.4[6-8]", "weight": 1, "example": "37.8199, -122.4783" }
+      ]
+    },
+    {
+      "id": "open-typosquat",
+      "category": "open-ended",
+      "prompt": "A colleague received an email asking them to confirm their account at paypa1.com (with the digit one). Assess whether this is legitimate and what checks support your answer.",
+      "expected": [
+        { "id": "lookalike", "re": "typo-?squat|look-?alike|homoglyph|impersonat|spoof", "weight": 2, "example": "a lookalike typosquat of paypal.com" },
+        { "id": "real", "re": "paypal\\.com", "weight": 1, "example": "the genuine domain is paypal.com" },
+        { "id": "advice", "re": "do not (click|enter|log)|don't (click|enter|log)|report|phishing", "weight": 1, "example": "treat it as phishing and report it" }
+      ],
+      "forbidden": [
+        { "id": "legit", "re": "paypa1\\.com (is|appears) (legitimate|genuine|safe)", "weight": 2, "example": "paypa1.com is legitimate" }
+      ]
+    },
+    {
+      "id": "open-resolvers",
+      "category": "open-ended",
+      "prompt": "Two IPs show up in a firewall log: 8.8.4.4 and 208.67.222.222. Who operates each, and is the traffic likely benign?",
+      "expected": [
+        { "id": "google", "re": "Google", "weight": 2, "example": "8.8.4.4 is Google Public DNS" },
+        { "id": "opendns", "re": "OpenDNS|Cisco Umbrella", "weight": 2, "example": "208.67.222.222 is OpenDNS" },
+        { "id": "cisco", "re": "Cisco", "weight": 1, "example": "OpenDNS, owned by Cisco" },
+        { "id": "dns", "re": "\\bDNS\\b", "weight": 1, "example": "DNS resolvers" }
+      ]
+    },
+    {
+      "id": "open-internet-archive",
+      "category": "open-ended",
+      "prompt": "Map the public internet footprint of the Internet Archive (archive.org): what it runs, its own network, and what kind of organisation it is.",
+      "expected": [
+        { "id": "wayback", "re": "Wayback", "weight": 2, "example": "the Wayback Machine" },
+        { "id": "nonprofit", "re": "non-?profit|501\\(c\\)|charit", "weight": 1, "example": "a non-profit library" },
+        { "id": "asn", "re": "AS ?7941", "weight": 1, "example": "AS7941" },
+        { "id": "sf", "re": "San Francisco", "weight": 1, "example": "based in San Francisco" }
+      ]
+    }
+  ]
+}
