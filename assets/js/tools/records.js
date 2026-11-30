@@ -348,7 +348,8 @@ const RECORD_EXECUTORS = {
       u.bio ? `   Bio: ${clip(u.bio, 240)}` : null,
       u.job_title ? `   Job title: ${clip(u.job_title, 100)}` : null,
       u.organization ? `   Organisation: ${clip(u.organization, 100)}` : null,
-      u.web_url ? `   Profile: ${u.web_url}` : null
+      u.web_url ? `   Profile: ${u.web_url}` : null,
+      u.avatar_url ? `   Avatar: ${u.avatar_url}` : null
     ].filter(Boolean);
 
     try {
@@ -389,6 +390,9 @@ const RECORD_EXECUTORS = {
       a.bot ? "   Marked as a bot by its owner" : null,
       a.locked ? "   Followers require approval" : null,
       a.url ? `   Profile: ${a.url}` : null,
+      // Every account without a picture shares one placeholder; printing it would
+      // make unrelated accounts look alike.
+      a.avatar && !/\/missing\.png/.test(a.avatar) ? `   Avatar: ${a.avatar}` : null,
       a.fields?.length
         ? `   Profile fields: ${clip(a.fields.map(f => `${f.name}=${String(f.value).replace(/<[^>]+>/g, "")}`).join(" · "), 300)}`
         : null

@@ -360,15 +360,30 @@ function wireDirectory() {
 
 const ENTITY_INK = {
   coordinates: "#22d3ee", name: "#ff3ea5", domain: "#4fd1c5", ipv4: "#a78bfa",
-  email: "#f5a524", url: "#60a5fa", btc: "#fbbf24", eth: "#4ade80"
+  email: "#f5a524", url: "#60a5fa", btc: "#fbbf24", eth: "#4ade80",
+  username: "#f472b6", person: "#fb923c", phone: "#34d399", location: "#38bdf8",
+  created: "#cbd5e1", avatar: "#e879f9"
+};
+
+/*
+ * Connection strengths as line styles. Solid means the rule rests on an exact
+ * shared identifier; dashed means a resemblance worth checking. Colour repeats
+ * the distinction for anyone who cannot make out a dash pattern at this size.
+ */
+const LINK_STYLE = {
+  confirmed: { ink: "#4ade80", width: 2.4, dash: "" },
+  strong:    { ink: "#4fd1c5", width: 1.8, dash: "" },
+  possible:  { ink: "#f5a524", width: 1.4, dash: "5 3" },
+  weak:      { ink: "#94a3b8", width: 1, dash: "2 3" }
 };
 
 /**
  * Everything the run turned up, grouped by kind, each entry naming the tools
- * that produced it. The chart above is a co-occurrence graph: a line means two
- * entities came back from the same lookup. That is the only relation the data
- * actually supports, so it is the only one drawn — nothing here infers a
- * connection the tools did not show.
+ * that produced it. The chart draws two kinds of edge: faint grey lines for
+ * "came back from the same lookup", and coloured lines for connections the
+ * correlator found between separate lookups, each with a stated reason. The
+ * same connections are listed as text underneath, because a chord diagram is
+ * unreadable on a phone and the reasons are the part that matters.
  */
 function renderEntityBoard(board) {
   if (!board || !board.entities.length) return null;
@@ -376,9 +391,13 @@ function renderEntityBoard(board) {
   const el = document.createElement("div");
   el.className = "board-wrap";
 
-  const nodes = board.entities.slice(0, 24);
+  const conns = board.connections || [];
+  // Endpoints of connections first, so a connection is never drawn to nowhere.
+  const nodes = [...board.entities].sort((a, b) => (b.connected ? 1 : 0) - (a.connected ? 1 : 0)).slice(0, 24);
   const index = new Map(nodes.map((e, i) => [e.key, i]));
   const links = board.links.filter(l => index.has(l.a) && index.has(l.b));
+  const drawn = conns.filter(c => c.b && index.has(c.a) && index.has(c.b));
+  const ringed = new Set(conns.filter(c => !c.b).map(c => c.a));
 
   // Nodes on a circle, links as chords. At this scale that stays readable;
   // a force layout would only add motion and no information. The frame is wider
@@ -389,11 +408,17 @@ function renderEntityBoard(board) {
     const a = (i / nodes.length) * Math.PI * 2 - Math.PI / 2;
     return { x: cx + Math.cos(a) * R, y: cy + Math.sin(a) * R, a };
   };
-
-  const edgeSvg = links.map(l => {
+  const chord = (l, attrs) => {
     const p = at(index.get(l.a)), q = at(index.get(l.b));
-    return `<line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${q.x.toFixed(1)}" y2="${q.y.toFixed(1)}"
-      stroke="var(--border)" stroke-width="${Math.min(2, 0.6 + l.count * 0.3).toFixed(1)}" opacity="0.75"/>`;
+    return `<line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${q.x.toFixed(1)}" y2="${q.y.toFixed(1)}" ${attrs}/>`;
+  };
+
+  const edgeSvg = links.map(l => chord(l,
+    `stroke="var(--border)" stroke-width="${Math.min(2, 0.6 + l.count * 0.3).toFixed(1)}" opacity="0.6"`)).join("");
+  const connSvg = drawn.map(c => {
+    const st = LINK_STYLE[c.strength] || LINK_STYLE.weak;
+    return `<g>${chord(c, `stroke="${st.ink}" stroke-width="${st.width}" stroke-dasharray="${st.dash}" opacity="0.95"`)}` +
+      `<title>${escapeHtml(`${c.strength}: ${c.reason}`)}</title></g>`;
   }).join("");
 
   const nodeSvg = nodes.map((e, i) => {
@@ -401,14 +426,36 @@ function renderEntityBoard(board) {
     const ink = ENTITY_INK[e.type] || "#94a3b8";
     const right = p.x >= cx;
     const label = truncate(e.value, 16);
+    const r = 3 + Math.min(e.sources.length, 3);
     return `<g>
-      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${(3 + Math.min(e.sources.length, 3)).toFixed(1)}"
+      ${ringed.has(e.key) ? `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${(r + 2.5).toFixed(1)}"
+        fill="none" stroke="${LINK_STYLE.confirmed.ink}" stroke-width="1.2"/>` : ""}
+      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${r.toFixed(1)}"
         fill="${ink}"><title>${escapeHtml(e.value)} — ${escapeHtml(e.sources.join(", "))}</title></circle>
       <text x="${(p.x + (right ? 8 : -8)).toFixed(1)}" y="${(p.y + 3).toFixed(1)}"
         text-anchor="${right ? "start" : "end"}" font-size="8" fill="var(--text-dim)"
         >${escapeHtml(label)}</text>
     </g>`;
   }).join("");
+
+  const legend = `
+    <div class="board-legend">
+      <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="var(--border)" stroke-width="1.5"/></svg>same lookup</span>
+      ${["confirmed", "strong", "possible", "weak"].map(s => `
+        <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="${LINK_STYLE[s].ink}"
+          stroke-width="${LINK_STYLE[s].width}" stroke-dasharray="${LINK_STYLE[s].dash}"/></svg>${s}</span>`).join("")}
+    </div>`;
+
+  const connList = conns.length ? `
+    <div class="board-conns">
+      <h4>Connections <span>${conns.length} — automatic, consistent with a link, not proof of one</span></h4>
+      <ul>${conns.slice(0, 40).map(c => `
+        <li>
+          <span class="conn-strength conn-${escapeHtml(c.strength)}">${escapeHtml(c.strength)}</span>
+          <span class="board-value">${escapeHtml(c.aValue)}${c.b ? ` ↔ ${escapeHtml(c.bValue)}` : ""}</span>
+          <span class="board-src">${escapeHtml(c.reason)} · ${escapeHtml(c.sources.join(", "))}</span>
+        </li>`).join("")}</ul>
+    </div>` : "";
 
   const groups = board.groups.map(g => `
     <div class="board-group">
@@ -421,16 +468,21 @@ function renderEntityBoard(board) {
     </div>`).join("");
 
   el.innerHTML = `
-    <div class="visual-title">🗂️ Case board — ${board.total} entit${board.total === 1 ? "y" : "ies"} found</div>
+    <div class="visual-title">🗂️ Case board — ${board.total} entit${board.total === 1 ? "y" : "ies"} found${conns.length ? `, ${conns.length} connection${conns.length === 1 ? "" : "s"}` : ""}</div>
     <div class="board-scroll">
       <svg class="board-svg" viewBox="0 0 ${W} ${H}" role="img"
-        aria-label="Entities found, linked where they came back from the same lookup">
-        ${edgeSvg}${nodeSvg}
+        aria-label="Entities found, linked where they came back from the same lookup or where the correlator found a connection">
+        ${edgeSvg}${connSvg}${nodeSvg}
       </svg>
     </div>
+    ${legend}
+    ${connList}
     <div class="board-groups">${groups}</div>
-    <p class="board-note">Each entry names the tool that produced it. A line links two entities that
-      came back from the same lookup — the only relation the data supports.
+    <p class="board-note">Each entry names the tool that produced it. Grey lines link entities that came
+      back from the same lookup. Coloured lines are connections between separate lookups — an email
+      matching a handle, a shared avatar or website, nearby coordinates — found by fixed rules, with the
+      reason listed above. Common names and short handles match by chance, so treat every connection as a
+      lead to verify. A ring marks an identifier reported independently by two or more tools.
       ${board.shown < board.total ? `Showing the ${board.shown} best-corroborated of ${board.total}.` : ""}</p>`;
   return el;
 }
@@ -748,6 +800,7 @@ function createTraceBubble() {
 
   const steps = wrap.querySelector(".trace-steps");
   const status = wrap.querySelector(".trace-status");
+  let boardNode = null;
 
   const add = html => {
     const d = document.createElement("div");
@@ -797,8 +850,16 @@ function createTraceBubble() {
           break;
         }
         case "entities": {
+          // The board is re-sent after every batch. Replace the previous one and
+          // move it to the end of the trace, so there is only ever one board and
+          // it sits under the latest step.
           const node = renderEntityBoard(ev.board);
-          if (node) { steps.appendChild(node); scrollChatToBottom(); }
+          if (node) {
+            if (boardNode) boardNode.remove();
+            boardNode = node;
+            steps.appendChild(node);
+            scrollChatToBottom();
+          }
           break;
         }
         case "cost": {

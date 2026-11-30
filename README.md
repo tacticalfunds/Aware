@@ -428,6 +428,71 @@ investigation. It will look up a specific vehicle you have a stated lawful reaso
 investigate. It declines tasks aimed at stalking or covertly monitoring a private
 individual.
 
+### Connecting the findings — `assets/js/entities.js`, `assets/js/correlate.js`
+
+Every tool result is scanned into an evidence log: coordinates, IPs, emails,
+domains, wallets, URLs and phone numbers (international form only, validated and
+normalised to E.164 by libphonenumber), plus — from the fixed line formats of the
+profile tools (GitHub, GitLab, Reddit, Bluesky, Mastodon), never from free prose —
+handles with their platform, display names, profile locations, account creation
+dates, avatar URLs and website/bio links. Each entry records which tool produced it
+and whether it was *reported* by that tool or merely echoed the agent's own query.
+
+A deterministic correlator (no model, no network) then looks for findings from
+separate lookups that point at the same thing. Values are normalised before
+comparison: Gmail dots and +tags dropped, handles compared without case or `. _ -`,
+domains reduced to their registrable part (`co.uk`, `com.au` and per-user hosts like
+`github.io` handled), coordinates compared by distance.
+
+| Connection | Strength |
+|---|---|
+| Same email/phone/wallet/IP/domain in results from two different tools | confirmed |
+| Gmail address variants (dots, +tags) across tools | confirmed |
+| A profile lists another account (`github.com/x` in its links) | strong |
+| Email local part equals a handle | strong (possible if only trailing digits differ) |
+| Handles equal after normalisation, on different accounts | strong if long and uncommon, else possible |
+| Handles differing by trailing digits, or one edit apart (≥6 chars) | possible |
+| Name fits a handle or email (first+last, initial+last, first+initial, last+first) | possible |
+| Email at a domain under investigation, or at a profile's website | strong |
+| Two profiles listing the same website, or the same avatar URL | strong |
+| Coordinates from different tools within 2 km / 25 km | strong / possible |
+| Profile location matching a place a geocoder resolved | possible |
+| Two domains on the same IP, or the same non-mass-hosting nameservers | strong |
+| Accounts created within 7 days of each other | weak |
+
+Short handles (under 4 characters) and stock strings — `admin`, `test`, `john`,
+`smith` and the like — cap any rule at **weak**. Several rules agreeing on the same
+pair add up: three independent "possible" links make a "strong" one, and the
+combined reason lists each. The board draws these as coloured lines (solid for
+confirmed/strong, dashed for possible/weak) next to the grey "same lookup" lines,
+with the connections also listed as text so they read on a phone, and it refreshes
+after every batch of tool calls.
+
+After each batch the agent is also handed the *new* connections, possible or
+stronger, as one short note appended to that turn's tool results ("Connections
+noticed (automatic, verify before relying on them)…"). Earlier messages are never
+rewritten, so prompt caching is unaffected, and nothing is added when nothing new
+was found.
+
+Limits worth knowing:
+
+- **These are leads, not conclusions.** "Consistent with" is the most any rule
+  supports; nothing merges two accounts into one person. The agent is told to verify
+  the connections it relies on and to say which it verified.
+- **Common names produce false links.** The commonness list is short and English-
+  leaning, and "rare" is judged from a handle's length alone. A distinctive-looking
+  handle can still belong to two people.
+- **Same avatar means same URL only.** A re-uploaded copy of the same photo is not
+  caught; there is a marked hook in `correlate.js` for a perceptual hash.
+- **Shared IPs include CDNs and shared hosting.** The note says so; check `ip_info`.
+- **Scope still applies.** Following a connection is fine only when it concerns the
+  subject of the investigation — never to pull in a bystander who happens to share
+  a name or handle.
+
+`node tools/test-correlate.js` runs fixture tests for each rule, with a negative case
+for each (common names, short handles, unrelated emails, far-apart points, one tool
+reporting twice).
+
 ## Live lookup — actually running tools, not just linking to them
 
 Drop an IP, domain, Bitcoin address, or email into the chat and the concierge

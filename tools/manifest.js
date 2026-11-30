@@ -40,7 +40,8 @@ const SECTIONS = [
     blurb: "The autonomous half. A Claude tool-use loop with vision, conversation memory, a human-in-the-loop escape hatch, and a registry that merges tool groups from the files below.",
     files: [
       ["assets/js/agent.js", "The loop itself, the system prompt with the investigation method, the tool-group registry, history trimming, model routing, cost metering, and the network and identity tools."],
-      ["assets/js/entities.js", "Collects the coordinates, domains, addresses and names an investigation turns up, each tagged with the tool that produced it and the step it appeared at, so the write-up can be audited rather than taken on trust."]
+      ["assets/js/entities.js", "Collects the coordinates, domains, addresses, handles, names and profile fields an investigation turns up, each tagged with the tool that produced it and the step it appeared at, so the write-up can be audited rather than taken on trust."],
+      ["assets/js/correlate.js", "Deterministic correlation over the entity log: normalises identifiers and links findings from separate lookups that point at the same thing (email local part and handle, shared avatar or website, nearby coordinates, shared infrastructure), each with a strength and a stated reason."]
     ]
   },
   {
@@ -63,6 +64,7 @@ const SECTIONS = [
       ["tools/generate-data.js", "Turns the parsed records into assets/js/tools-data.js, deduplicating by URL and assigning categories."],
       ["tools/build-areacodes.js", "Builds the offline area-code table used by the phone tools."],
       ["tools/refresh-wmn.sh", "Refreshes the WhatsMyName username-enumeration dataset."],
+      ["tools/test-correlate.js", "Fixture tests for the entity extraction and correlation rules: positive and negative cases per rule. Plain Node, no dependencies."],
       ["tools/README.md", "How and when to run the above."]
     ]
   },

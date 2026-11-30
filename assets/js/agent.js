@@ -808,6 +808,9 @@ async function executeAgentTool(name, input, liveKeys, ctx = {}) {
         u.location && `Location: ${u.location}`,
         u.email && `Public email: ${u.email}`,
         u.blog && `Link: ${u.blog}`,
+        // The avatar URL is printed so the correlator can spot the same picture on
+        // two platforms; it is a few tokens and the model can cite it too.
+        u.avatar_url && `Avatar: ${u.avatar_url}`,
         `Joined: ${(u.created_at || "").slice(0, 10)} · ${u.public_repos} repos · ${u.followers} followers`,
         Array.isArray(repos) && repos.length &&
           `Recent repos: ${repos.slice(0, 8).map(r => r.name).join(", ")}`
@@ -938,7 +941,8 @@ async function executeAgentTool(name, input, liveKeys, ctx = {}) {
         d.description && `Bio: ${d.description}`,
         `Followers: ${d.followersCount} · Following: ${d.followsCount} · Posts: ${d.postsCount}`,
         d.did && `DID: ${d.did}`,
-        d.createdAt && `Created: ${String(d.createdAt).slice(0, 10)}`
+        d.createdAt && `Created: ${String(d.createdAt).slice(0, 10)}`,
+        d.avatar && `Avatar: ${d.avatar}`
       ].filter(Boolean).join("\n");
     }
     case "request_manual_lookup": {
@@ -1142,6 +1146,18 @@ Method:
   don't describe what a tool "would" return as if you had run it. If the user then
   says "you do it", the honest answer is which specific thing is missing (a named API
   key, or that no browser-callable API exists for it), not a general apology.
+- After a batch of tool results you may see a block headed "Connections noticed
+  (automatic …)". It is produced by a deterministic correlator, not a person and not
+  a tool you called: it compares what your tools returned and points out identifiers
+  that line up — an email local part matching a handle, two profiles sharing an
+  avatar or a website, coordinates from different sources close together. Each line
+  carries a strength (confirmed / strong / possible) and the reason. Treat these as
+  leads, not conclusions: common names and short handles match by accident, so verify
+  the ones that matter with a tool before relying on them, and say in the report which
+  you verified. Never describe two accounts as the same person on the strength of
+  this note alone — "consistent with" is the most it supports. The scope rules below
+  still apply: follow a connection only where it concerns the subject of the
+  investigation, never to pull in a bystander who happens to share a name or handle.
 - You keep the conversation. Follow-ups continue the same investigation — when the
   user adds context or asks for more, act on it with your tools rather than restating
   a list of links.
@@ -1355,7 +1371,17 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
       }
     }));
 
-    messages.push({ role: "user", content: results });
+    /*
+     * Connections the correlator noticed in this batch go in the SAME user
+     * message, after the tool results — one short text block, only when there is
+     * something new. Earlier messages are never rewritten: the cached prefix has
+     * to stay byte-identical, and a note appended to the newest turn is the one
+     * place that costs nothing in cache terms.
+     */
+    const note = entities ? entities.connectionNote() : "";
+    messages.push({ role: "user", content: note ? [...results, { type: "text", text: note }] : results });
+    // The board redraws after every batch, so connections show up as they are found.
+    if (entities) onEvent({ type: "entities", board: entities.snapshot(), live: true });
   }
 
   if (entities) onEvent({ type: "entities", board: entities.snapshot() });
