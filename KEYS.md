@@ -92,6 +92,27 @@ scopes is enough — it needs no permissions beyond being authenticated.
 
 ---
 
+## 7. Investigations from Discord (Tactility's OSINT mode)
+
+Three variables switch on `POST /api/investigate`, which runs investigations
+started from Discord and posts the report back there. **The server pays for these
+runs**, which is why they are owner-only and budgeted. See "Investigations from
+Discord" in the README for the whole contract.
+
+| Variable | What it is |
+|---|---|
+| `ANTHROPIC_API_KEY` | The server's Claude key — <https://console.anthropic.com/> |
+| `AWARE_API_SECRET` | Any long random string (`openssl rand -hex 32`); set the same value as Tactility's `AWARE_API_SECRET` secret |
+| `AWARE_ALLOWED_DISCORD_IDS` | Your Discord user ID (Settings → Advanced → Developer Mode, then right-click yourself → Copy User ID); comma-separate several |
+| `AWARE_DAILY_BUDGET_USD` | Optional, default `5` |
+| `AWARE_MODEL` | Optional, default `claude-sonnet-5` |
+| `AWARE_ROUTING` | Optional, `on` to route mechanical steps to a cheaper worker model |
+
+Without `AWARE_API_SECRET` the endpoint answers 404 like any missing page. The
+site itself never uses `ANTHROPIC_API_KEY`: visitors still bring their own key.
+
+---
+
 ## Setting them on Railway
 
 1. Open the project → your service → **Variables**

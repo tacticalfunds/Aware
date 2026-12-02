@@ -1216,6 +1216,13 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // Investigations handed over by Tactility (Discord). Gated by a bearer secret;
+  // without it these answer exactly like a missing file. See investigate.js.
+  if (pathname === "/api/investigate" || pathname === "/api/investigate/stop") {
+    await investigator.handle(req, res, pathname);
+    return;
+  }
+
   if (pathname.startsWith("/api/tile/")) {
     const parts = pathname.slice("/api/tile/".length).split("/");
     if (parts.length !== 4) {
@@ -1236,6 +1243,8 @@ async function handleRequest(req, res) {
  * malformed path, a bad header, an upstream client blowing up — would otherwise
  * end the site for everyone until the platform restarted it.
  */
+const investigator = require("./investigate.js").createInvestigator({ root: ROOT, port: PORT });
+
 const server = http.createServer((req, res) => {
   handleRequest(req, res).catch(err => {
     console.error(`Request failed: ${req.method} ${req.url} — ${err && err.stack || err}`);
@@ -1260,7 +1269,12 @@ const OPTIONAL_KEYS = [
   ["ETHERSCAN_KEY", "Ethereum wallet balances"],
   ["VERIPHONE_KEY", "phone carrier and line type"],
   ["IPQS_KEY", "phone fraud scoring"],
-  ["GITHUB_TOKEN", "GitHub code search"]
+  ["GITHUB_TOKEN", "GitHub code search"],
+  // The next three switch on investigations started from Discord (Tactility's
+  // /mode offensive). All three are needed; the server pays for those runs.
+  ["ANTHROPIC_API_KEY", "Discord investigations — the server's own Claude key (it pays for those runs)"],
+  ["AWARE_API_SECRET", "Discord investigations — shared secret Tactility sends as a bearer token"],
+  ["AWARE_ALLOWED_DISCORD_IDS", "Discord investigations — comma-separated Discord user IDs allowed to run them"]
 ];
 
 server.listen(PORT, () => {
@@ -1270,6 +1284,6 @@ server.listen(PORT, () => {
   const missing = OPTIONAL_KEYS.filter(([k]) => !process.env[k]);
   if (missing.length) {
     console.log(`\nOptional keys not set (${missing.length}) — see KEYS.md:`);
-    for (const [k, what] of missing) console.log(`  ${k.padEnd(17)} ${what}`);
+    for (const [k, what] of missing) console.log(`  ${k.padEnd(25)} ${what}`);
   }
 });

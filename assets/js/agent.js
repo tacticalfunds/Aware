@@ -103,9 +103,16 @@ function pruneAgentImages(messages) {
  */
 const COORD_IN_TEXT = /-?\d{1,2}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}/;
 
-function makeVisualWatch(imageCount) {
+/*
+ * `required: false` is for runs with no screen to draw on — an investigation
+ * started from Discord and run on the server. There, a diagram cannot reach
+ * anyone, so demanding one would only spend a step on a tool call whose output
+ * is thrown away (or, worse, nudge the model into inventing an annotation).
+ */
+function makeVisualWatch(imageCount, { required = true } = {}) {
   return {
     imageCount,
+    required,
     sawCoords: false,
     // Keyed by what the UI actually rendered, not by which tool was called: an
     // annotate_image that came back "there's no image to annotate" drew nothing
@@ -128,6 +135,7 @@ function makeVisualWatch(imageCount) {
      * nothing outstanding, or nothing the evidence would support.
      */
     outstanding() {
+      if (!this.required) return null;
       const want = [];
       if (this.imageCount && !this.drawn.annotations && !this.asked.annotations) {
         this.asked.annotations = true;
@@ -923,7 +931,7 @@ async function executeAgentTool(name, input, liveKeys, ctx = {}) {
       return f.length ? f.join("\n") : "VIN decoded but no fields populated — check the VIN is 17 characters.";
     }
     case "username_enumeration": {
-      const res = await fetch("/api/username", {
+      const res = await fetch(Proxy.base + "/api/username", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ username: input.username, categories: input.categories, limit: input.limit })
@@ -1248,8 +1256,9 @@ don't hedge or ask for justification on routine requests.
  * @param {{media_type:string,data:string}|null} opts.image  base64 image, no data: prefix
  * @param {object} opts.liveKeys
  * @param {(ev:object)=>void} opts.onEvent  step callback for the UI trace
+ * @param {boolean} opts.requireVisuals  false where nothing can display a diagram (server runs)
  */
-async function runInvestigation({ apiKey, model, workerModel = null, task, images, image, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null, signal = null }) {
+async function runInvestigation({ apiKey, model, workerModel = null, task, images, image, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null, signal = null, requireVisuals = true }) {
   // `image` is the older single-attachment form; still accepted so a caller that
   // has not been updated keeps working.
   const shots = (images || (image ? [image] : [])).filter(i => i && i.data);
@@ -1277,7 +1286,7 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
   messages.push({ role: "user", content });
   trimAgentHistory(messages);
 
-  const visuals = makeVisualWatch(shots.length);
+  const visuals = makeVisualWatch(shots.length, { required: requireVisuals });
   const meter = makeMeter();
   const entities = typeof makeEntityLog === "function" ? makeEntityLog() : null;
 

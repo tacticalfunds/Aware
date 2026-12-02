@@ -35,7 +35,7 @@ async function proxyFetch(path, body, what) {
     if (attempt > 1) await new Promise(r => setTimeout(r, 1500));
 
     try {
-      const res = await fetch(path, {
+      const res = await fetch(Proxy.base + path, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
@@ -63,6 +63,14 @@ async function proxyFetch(path, body, what) {
 }
 
 const Proxy = {
+  /*
+   * Where the /api routes live. Empty in the page, so every path stays relative
+   * to the site exactly as before. server.js also runs this same file inside
+   * Node for investigations started from Discord, where there is no page origin
+   * for a relative path to resolve against — there it is set to the server's
+   * own loopback address, so the agent's lookups take the same proxy route.
+   */
+  base: "",
   available: false,
   sources: {},
   basemaps: [],
@@ -71,7 +79,7 @@ const Proxy = {
   /** One probe at startup; failure just means we stay in direct-fetch mode. */
   async detect() {
     try {
-      const res = await fetch("/api/sources", { method: "GET" });
+      const res = await fetch(this.base + "/api/sources", { method: "GET" });
       if (!res.ok) return false;
       const data = await res.json();
       this.available = !!data.proxy;

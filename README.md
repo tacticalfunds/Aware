@@ -35,6 +35,7 @@ assets/css/styles.css    Base styling (dark theme, two-column layout)
 assets/css/compact.css   Phone layout — see "Phones that lie about their width"
 assets/css/narrow.css    Extra stacking under ~560px
 server.js                Static host + lookup/tile/image proxy (see Deploying)
+investigate.js           Investigations started from Discord, run server-side (see below)
 assets/js/tools-data.js  Tool database: categories -> tools (name, url, desc, tags)
 assets/js/chatbot.js     Chat brain: keyword matcher, workflow library, Claude API call
 assets/js/live-lookup.js Target extraction + real API calls for the live-lookup feature
@@ -512,6 +513,88 @@ Limits worth knowing:
 `node tools/test-correlate.js` runs fixture tests for each rule, with a negative case
 for each (common names, short handles, unrelated emails, far-apart points, one tool
 reporting twice).
+
+## Investigations from Discord — `investigate.js`
+
+[Tactility](https://github.com/tacticalfunds/discordapps), a Discord user-installed
+app, has an OSINT mode: after `/mode offensive`, its `/ask` and **Apps → Ask about
+this** run an Aware investigation instead of answering. Tactility runs on
+Cloudflare Workers, which cannot keep working for minutes after replying to
+Discord, so it only acknowledges the command and hands it here. **This server runs
+the investigation and edits the Discord message itself**, using the interaction's
+webhook token — no bot token is involved.
+
+**The same agent, not a second copy.** `investigate.js` loads the browser scripts
+the agent needs (`agent.js`, the tool groups, the correlator, libphonenumber,
+suncalc…) into a Node `vm` context with a few shims: `window`/`self`,
+`navigator.onLine = true`, a no-op `localStorage`, and `fetch` with relative paths
+resolved against the server itself. `Proxy.base` is set to the server's loopback
+address so every lookup takes the same proxy route it takes in the page; in the
+page it stays empty and nothing changes. Each run gets a fresh context, compiled
+once and reused, so two runs never share the proxy's state.
+
+What differs from the site, because nobody is watching a Discord run:
+
+- **No diagrams.** There is nothing to draw on, so the visual requirement is
+  switched off for these runs (`requireVisuals: false`) and the model is told not
+  to call `annotate_image` or `plot_triangulation`.
+- **No manual hand-offs.** `request_manual_lookup` is skipped automatically and
+  listed at the end of the report under *Needs doing by hand*, with its link.
+- **No images**, for now.
+- **Keys from the server.** The keys a visitor would paste into AI settings
+  (Shodan, VirusTotal, HIBP…) come from the same env vars the proxy uses.
+
+**The 15-minute limit.** Discord lets an interaction's reply be edited for 15
+minutes. At about 10½ minutes the run is stopped and handed back its own history
+with an instruction to write the Findings and Assessment from what it has (what
+"continue" does on the site); at 13 minutes it is cut off whatever happens, which
+leaves time to post the report. A run that uses all its steps without reporting
+gets the same write-up turn.
+
+**What Discord sees.** A progress view mirroring the site's strip — phase and
+tools, step, elapsed, cost so far, a time-left range — edited at most every three
+seconds (sooner, but not more than once a second, on a phase change), honouring
+Discord's `retry_after` on a 429, with a **Stop** button. The final message
+replaces it: the report, a short *Connections noticed* list from the evidence
+board, the hand-offs to do by hand, and a steps/lookups/time/cost line. A report
+longer than one embed (4,096 characters) continues in follow-up messages, which
+carry the ephemeral flag when the run is private — a follow-up is public unless it
+says otherwise. Stopped, timed-out, over-budget and failed runs say so and keep
+whatever was found.
+
+### The contract with Tactility
+
+| | |
+|---|---|
+| `POST /api/investigate` | Header `authorization: Bearer <AWARE_API_SECRET>`. Body `{ task, discord: { application_id, token }, user_id, private }`. Returns `202 { run_id }` and runs in the background. Refusals (`not_allowed`, `busy`, `budget`, `unconfigured`) return `200 { refused, message, posted }` — the server has already posted the message to Discord when `posted` is true. |
+| `POST /api/investigate/stop` | Same header. Body `{ run_id, user_id }`. `200 { ok }`; `403` when `user_id` is not the run's owner; `410` when the run has already finished. |
+| Stop button | `custom_id` `osint_stop:<run_id>:<owner user id>`. Tactility handles the click and calls the stop endpoint. |
+
+A missing or wrong secret gets a plain `404 Not found`, identical to a missing
+file, so the routes do not confirm they exist — the convention Tactility's relay
+uses.
+
+### Configuration (Railway variables)
+
+| Variable | |
+|---|---|
+| `ANTHROPIC_API_KEY` | The server's own key. **The server pays for Discord runs.** |
+| `AWARE_API_SECRET` | Long random string; the same value goes into Tactility as `AWARE_API_SECRET`. Unset, the routes do not exist. |
+| `AWARE_ALLOWED_DISCORD_IDS` | Comma-separated Discord user IDs allowed to run investigations. Unset means nobody; anyone else gets a refusal posted to Discord. |
+| `AWARE_DAILY_BUDGET_USD` | Default `5`. Spend is estimated per UTC day; a new run is refused once it is spent and a running one is stopped when it crosses it. Kept in memory and in a small JSON file (`AWARE_SPEND_FILE`, default in the OS temp dir), so a restart does not reset it — a redeploy on a fresh disk does. |
+| `AWARE_MODEL` | Default `claude-sonnet-5`, the site's default. |
+| `AWARE_ROUTING` | `on` routes mechanical steps to a cheaper worker, as the site's routing setting does (`AWARE_WORKER_MODEL` to override which). |
+
+At most two runs go at once; a third is told the server is busy.
+
+`node tools/test-investigate.js` tests all of it with no network and no keys: it
+starts `server.js` with `NODE_ENV=test AWARE_TEST_FAKE_CLAUDE=1` (honoured only
+under `NODE_ENV=test`), which swaps `callClaude` inside the vm for the script in
+`tools/fake-claude.js`, and points `DISCORD_API_BASE` at a local fake Discord
+that records every edit and follow-up. It checks the auth gate, the allowlist,
+a full run from progress edits to report, a 429 being waited out, long-report
+splitting (private and public), Stop, the busy limit, the time-limit wrap-up and
+the budget.
 
 ## Live lookup — actually running tools, not just linking to them
 
