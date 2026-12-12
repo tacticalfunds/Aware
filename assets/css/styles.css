@@ -153,6 +153,125 @@ a { color: var(--accent); text-decoration: none; }
   color: var(--accent-strong);
 }
 
+/* ---------- Case strip: title, save state, notes, case-file menu ---------- */
+
+.case-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 18px;
+  border-bottom: 1px solid var(--border-soft);
+  min-width: 0;
+}
+.case-title {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 4px 6px;
+  text-overflow: ellipsis;
+}
+.case-title::placeholder { color: var(--text-faint); font-weight: 500; }
+.case-title:focus { outline: none; border-color: var(--accent); background: var(--bg); }
+@media (hover: hover) { .case-title:hover { border-color: var(--border); } }
+.case-save {
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.case-save[data-state="saved"] { color: var(--accent); }
+.case-save[data-state="off"], .case-save[data-state="error"] { color: #f5a524; }
+.case-btn { white-space: nowrap; padding: 5px 8px; position: relative; }
+.case-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent-strong); }
+/* A dot on Notes says there is something in them without opening the panel. */
+.case-btn.has-notes::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.case-menu-wrap { position: relative; }
+.case-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 40;
+  width: 250px;
+  max-width: calc(100vw - 32px);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+.case-menu[hidden] { display: none; }
+.case-menu button {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  padding: 9px 10px;
+  cursor: pointer;
+}
+.case-menu button span { color: var(--text-faint); font-size: 11.5px; }
+.case-menu button:focus-visible { outline: 1px solid var(--accent); }
+@media (hover: hover) { .case-menu button:hover { background: var(--accent-soft); color: var(--accent-strong); } }
+.case-menu-note {
+  margin: 6px 8px 3px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-faint);
+}
+.case-notes {
+  padding: 8px 18px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--bg-card);
+}
+.case-notes[hidden] { display: none; }
+.case-notes-label {
+  display: block;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-dim);
+  margin-bottom: 6px;
+}
+.case-notes textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 84px;
+  max-height: 32vh;
+  resize: vertical;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.case-notes textarea:focus { outline: none; border-color: var(--accent); }
+
 .chat-messages {
   flex: 1;
   overflow-y: auto;
@@ -293,6 +412,7 @@ a { color: var(--accent); text-decoration: none; }
 }
 .progress-stopped .progress-bar span { background: var(--text-faint); }
 .progress-error .progress-bar span { background: var(--danger); }
+.progress-interrupted .progress-bar span { background: #f5a524; }
 .trace-step { margin-bottom: 7px; font-size: calc(var(--chat-fs, 14px) - 1.5px); }
 .trace-tool code {
   font-size: 11px;
@@ -628,6 +748,15 @@ a { color: var(--accent); text-decoration: none; }
   border-color: var(--border);
   background: var(--bg-card);
   opacity: 0.7;
+}
+.manual-answer { margin-top: 8px; font-size: 12.5px; color: var(--text-dim); }
+.manual-answer-text {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  max-height: 12em;
+  overflow-y: auto;
 }
 .manual-head { font-size: 12px; font-weight: 600; color: var(--accent-strong); margin-bottom: 6px; }
 .manual-tool { font-size: 14px; font-weight: 600; margin-bottom: 2px; }

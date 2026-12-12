@@ -96,6 +96,36 @@
         </div>
       </div>
 
+      <!-- The current case: its name, whether it is saved, the case-file menu and
+           the user's own notes. See assets/js/casefile.js. -->
+      <div class="case-strip">
+        <input id="caseTitle" class="case-title" type="text" maxlength="200" autocomplete="off"
+               placeholder="Untitled case" aria-label="Case title" />
+        <span id="caseSaveState" class="case-save" role="status" aria-live="polite">Not saved</span>
+        <button type="button" id="notesBtn" class="font-btn case-btn" aria-expanded="false" aria-controls="caseNotes"
+                title="Your own notes for this case">📝 Notes</button>
+        <div class="case-menu-wrap">
+          <button type="button" id="caseBtn" class="font-btn case-btn" aria-haspopup="menu" aria-expanded="false"
+                  aria-controls="caseMenu" title="Save, open, export or start a case">🗂️ Case ▾</button>
+          <div id="caseMenu" class="case-menu" role="menu" hidden>
+            <button type="button" role="menuitem" data-case="save">💾 Save case file <span>.json</span></button>
+            <button type="button" role="menuitem" data-case="export">📄 Export report <span>.md</span></button>
+            <button type="button" role="menuitem" data-case="open">📂 Open case file…</button>
+            <button type="button" role="menuitem" data-case="new">🆕 New case</button>
+            <p id="caseMenuNote" class="case-menu-note">Kept in this browser on this device, so it survives a reload.
+              A case file keeps it anywhere.</p>
+          </div>
+        </div>
+        <input id="caseFileInput" type="file" accept=".json,application/json" hidden />
+      </div>
+      <div id="caseNotes" class="case-notes" hidden>
+        <label for="caseNotesInput" class="case-notes-label">Case notes — your own details: known identifiers,
+          background, what you're trying to establish. Saved with the case; the agent gets them with your next
+          message whenever they change.</label>
+        <textarea id="caseNotesInput" rows="5" maxlength="100000"
+                  placeholder="e.g. Handle seen on a forum: @…, an old email: …, they said they live near …"></textarea>
+      </div>
+
       <div id="chatMessages" class="chat-messages" aria-live="polite"></div>
 
       <div id="chatSuggestions" class="chat-suggestions"></div>
@@ -245,6 +275,7 @@
 <script src="assets/js/tools/records.js"></script>
 <script src="assets/js/live-lookup.js"></script>
 <script src="assets/js/agent.js"></script>
+<script src="assets/js/casefile.js"></script>
 <script src="assets/js/main.js"></script>
 </body>
 </html>

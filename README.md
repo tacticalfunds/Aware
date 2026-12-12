@@ -42,6 +42,7 @@ assets/js/live-lookup.js Target extraction + real API calls for the live-lookup 
 assets/js/agent.js       Autonomous investigation agent (Claude tool-use loop + vision)
 assets/js/tools/         Agent tool groups: geo, image, metadata, visual, photos, records
 assets/js/main.js        UI wiring: rendering, search/filter, chat, settings
+assets/js/casefile.js    Case files: browser storage, validation, report export
 tools/                   Scripts that regenerate tools-data.js from upstream lists
 ```
 
@@ -246,6 +247,62 @@ re-sent with every later turn, and a few `place_photos` calls at 800px is
 megabytes of base64 per step — which is what a browser reports as a request that
 simply fails. Images older than a short window are replaced with a note that they
 were there; images the user attached are never touched.
+
+## Case files
+
+Everything about the current investigation is a **case**, and it survives a
+reload: the agent's conversation (attached images included), every bubble and trace
+in the chat — tool calls and results, handoffs with what you pasted or skipped,
+visuals, the evidence board, cost — the cumulative evidence log, and your own notes.
+`assets/js/casefile.js` owns the format; `main.js` records into it as things are
+drawn.
+
+**Where it is kept.** In this browser's **IndexedDB**, on this device only — saved
+about a second after each message or batch of trace events, and at the end of every
+run. Nothing goes to a server. Reloading redraws the chat from it (finished runs
+show their final status line; nothing re-runs), and *continue* or a follow-up picks
+up the same history and evidence. A run that was going when the page closed comes
+back as "⚠️ Interrupted by a page reload — say continue to resume", with any
+unanswered tool call closed off so the history stays valid for the API. If the
+browser refuses storage (some private windows, blocked site data), everything still
+works for the session and the strip says **Not saved**.
+
+**The case strip** under the chat header has the case title (taken from the first
+task; click to rename), the save state (**Saved ✓ / Saving… / Not saved**),
+**📝 Notes** and the **🗂️ Case** menu:
+
+- **Save case file** downloads `aware-case-<title>-<date>.json` — the whole case.
+- **Export report** downloads a readable `.md`: notes, each task with its write-up,
+  handoffs (links and what you pasted), steps/time/cost per run, the evidence board
+  with sources and the connections noticed. Images are listed by name, not embedded.
+- **Open case file…** loads a `.json` case after showing its title, run count and
+  size and asking first (and offering to save the current case to a file).
+- **New case** clears the conversation, evidence and notes from the page *and* from
+  this browser's storage, after asking (and offering to save first).
+
+**Case notes** are your own details — known identifiers, background, what you are
+trying to establish. They are saved with the case and go into the file and the
+report. The agent gets them at the top of your next message, labelled as your own
+leads to verify, only when they have changed since they were last sent (earlier
+messages are never rewritten, so prompt caching is unaffected).
+
+Worth knowing:
+
+- **A case file from someone else is untrusted.** Opening one is safe for the page —
+  every field is type-checked, capped and re-shaped, unknown fields are dropped, and
+  nothing in it is rendered as HTML — but its conversation and notes *are sent to the
+  model* with your next message. A crafted file can carry prompt-injection text that
+  tries to steer the agent. Only open case files you trust.
+- **Privacy on shared computers.** The case — photos, identifiers, notes — sits in
+  this browser until you press **New case** or clear the site's data (which deletes
+  it with no undo). On a shared or borrowed machine, save a file and start a new case
+  before you leave. The API key is stored separately and is not in case files.
+- **Size.** Attached images travel in full inside the case (the chat keeps small
+  thumbnails for display); photos returned by tools are kept only as far as the
+  agent's own history keeps them. A case file is capped at 80 MB; browser storage
+  quotas are usually far larger, and a failed save shows **Not saved**.
+- **One case per browser.** Two tabs share the same stored case, and the last one to
+  save wins.
 
 ## Autonomous investigation
 
@@ -488,6 +545,12 @@ combined reason lists each. The board draws these as coloured lines (solid for
 confirmed/strong, dashed for possible/weak) next to the grey "same lookup" lines,
 with the connections also listed as text so they read on a phone, and it refreshes
 after every batch of tool calls.
+
+The log belongs to the whole case, not to one message: `runInvestigation` takes the
+case's log as its `entities` option, so a follow-up's findings connect to the
+earlier ones, and the log is saved with the case (`toJSON()` / `fromJSON()` spell
+its Sets and Maps out as arrays and back). Called without one — the Discord runs and
+the eval harness — it starts a fresh log per run, as before.
 
 After each batch the agent is also handed the *new* connections, possible or
 stronger, as one short note appended to that turn's tool results ("Connections

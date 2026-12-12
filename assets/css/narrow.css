@@ -3,3 +3,9 @@
 /* Stack link + note on narrow screens instead of squeezing two columns. */
 .manual-links { grid-template-columns: 1fr; gap: 2px; }
 .manual-open-multi { justify-self: start; margin-top: 6px; }
+
+/* The case strip has a title, a save state and two buttons to fit in ~360px,
+   so its gutters and button padding tighten; the title input is what gives. */
+.case-strip { padding: 6px 12px; gap: 4px; }
+.case-notes { padding: 8px 12px 10px; }
+.case-btn { padding: 5px 6px; }
