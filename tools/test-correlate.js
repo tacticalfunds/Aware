@@ -399,6 +399,64 @@ check("invalid phone rejected", api.normPhone("+1 000 000 0000") === null);
   check("snapshot carries connections with values", snap.connections.length && snap.connections[0].aValue, JSON.stringify(snap.connections[0]));
 }
 
+/* ---- serialisation: a case carries its log across turns and reloads ---- */
+{
+  const log = run([
+    ["github_lookup", { username: "k4tgrove" }, github("k4tgrove", {
+      name: "Katherine Grove", location: "Leeds, UK", blog: "kgrove.dev",
+      avatar: "https://avatars.githubusercontent.com/u/123?v=4"
+    })],
+    ["dns_lookup", { domain: "kgrove.dev" }, "A: 192.0.2.10\nNameservers: ns1.example-dns.net"],
+    ["geocode", { place: "Leeds" }, "Leeds — West Yorkshire — 53.796330, -1.547160"]
+  ]);
+  log.connectionNote();   // marks what the agent has been told
+  const before = log.snapshot();
+  const wire = JSON.parse(JSON.stringify(log));
+  const back = api.makeEntityLog().fromJSON(wire);
+  const after = back.snapshot();
+
+  check("round-trip keeps every entity", after.total === before.total, `${before.total} -> ${after.total}`);
+  check("round-trip keeps Sets as Sets", [...back.items.values()].every(e =>
+    e.sources instanceof vm.runInContext("Set", ctx) && e.obs instanceof vm.runInContext("Set", ctx)));
+  check("round-trip keeps sources", JSON.stringify(after.entities.map(e => [e.key, e.sources])) ===
+    JSON.stringify(before.entities.map(e => [e.key, e.sources])));
+  check("round-trip keeps co-occurrence links", after.links.length === before.links.length);
+  check("round-trip keeps connections", JSON.stringify(after.connections) === JSON.stringify(before.connections),
+    `${before.connections.length} vs ${after.connections.length}`);
+  check("round-trip keeps infrastructure", back.infra.get("kgrove.dev")?.ips.has("192.0.2.10"));
+  check("round-trip keeps places", back.items.get("coordinates 53.796330, -1.547160")?.places.length === 1);
+  check("round-trip keeps coordinates extras", back.items.get("coordinates 53.796330, -1.547160")?.lat === 53.79633);
+  // Key order may differ (extras are copied in a fixed order), so compare canonically.
+  const canon = v => JSON.stringify(v, (k, x) => x && typeof x === "object" && !Array.isArray(x)
+    ? Object.fromEntries(Object.keys(x).sort().map(key => [key, x[key]])) : x);
+  check("serialised form is stable", canon(JSON.parse(JSON.stringify(back))) === canon(wire));
+  check("told connections are not re-told after restore", back.connectionNote() === "");
+  check("counters continue past restored observations", back.obsCount >= log.obsCount && back.order >= log.order);
+}
+{
+  // A correlation that needs one finding from before the reload and one after.
+  const log = run([["web_search", { query: "x" }, "velvetmoth@fastmail.com"]]);
+  const back = api.makeEntityLog().fromJSON(JSON.parse(JSON.stringify(log)));
+  back.observe("gitlab_lookup", { username: "velvet.moth" }, gitlab("velvet.moth"), 0);
+  expectLink("correlation spans a restore", back, "velvetmoth@fastmail.com", "velvet.moth");
+  check("note fires for a connection found after restore", /velvet\.moth/.test(back.connectionNote()));
+  const keys = [...back.items.values()].flatMap(e => [...e.obs]);
+  check("new observation gets a fresh obs number", new Set(keys).size >= 2);
+}
+{
+  // Hostile or malformed input: dropped, never thrown on.
+  const bad = api.makeEntityLog().fromJSON({
+    items: [null, 7, { key: 1 }, { key: "email x@y.com", type: "email", value: "x@y.com", sources: "nope", obs: [1, "2"] }],
+    links: [["a", "b"], 5], profiles: [{ account: 3 }], infra: [["d", null]], notified: "x", obsCount: "9"
+  });
+  check("malformed items are dropped", bad.items.size === 1, String(bad.items.size));
+  const e = bad.items.get("email x@y.com");
+  check("malformed fields coerce to empty", e && e.sources.size === 0 && e.obs.size === 1);
+  check("malformed links/profiles/infra dropped", bad.links.size === 0 && bad.profiles.length === 0 && bad.infra.size === 0);
+  check("garbage in -> empty log", api.makeEntityLog().fromJSON("junk").items.size === 0);
+  check("restored malformed log still snapshots", bad.snapshot().total === 1);
+}
+
 console.log(`${pass} passed, ${fail} failed`);
 if (fail) {
   console.log("\nFailures:\n" + failures.map(f => `  - ${f}`).join("\n"));

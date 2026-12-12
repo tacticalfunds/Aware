@@ -1257,8 +1257,9 @@ don't hedge or ask for justification on routine requests.
  * @param {object} opts.liveKeys
  * @param {(ev:object)=>void} opts.onEvent  step callback for the UI trace
  * @param {boolean} opts.requireVisuals  false where nothing can display a diagram (server runs)
+ * @param {object} [opts.entities]  an existing entity log to add to (see makeEntityLog); a new one if omitted
  */
-async function runInvestigation({ apiKey, model, workerModel = null, task, images, image, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null, signal = null, requireVisuals = true }) {
+async function runInvestigation({ apiKey, model, workerModel = null, task, images, image, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null, signal = null, requireVisuals = true, entities: entityLog = null }) {
   // `image` is the older single-attachment form; still accepted so a caller that
   // has not been updated keeps working.
   const shots = (images || (image ? [image] : [])).filter(i => i && i.data);
@@ -1288,7 +1289,10 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
 
   const visuals = makeVisualWatch(shots.length, { required: requireVisuals });
   const meter = makeMeter();
-  const entities = typeof makeEntityLog === "function" ? makeEntityLog() : null;
+  // A caller holding a case passes its own log, so evidence and correlations
+  // span every turn of the case instead of resetting each message. Without one,
+  // each run gets a fresh log — what the Discord runs and the eval harness want.
+  const entities = entityLog || (typeof makeEntityLog === "function" ? makeEntityLog() : null);
 
   // Ends the run where it stands: findings so far stay on screen and in the
   // history, nothing more is billed, and "continue" resumes from here.

@@ -503,6 +503,110 @@ function makeEntityLog() {
         lines.join("\n");
     },
 
+    /*
+     * Serialisation, so a case can carry its evidence across follow-up turns and
+     * page reloads. Sets and Maps do not survive JSON.stringify — they come out
+     * as {} — so each is spelled out as an array here and rebuilt in fromJSON.
+     * JSON.stringify calls toJSON on its own, so a log nested anywhere in a
+     * case record serialises correctly without the caller knowing it is special.
+     */
+    toJSON() {
+      return {
+        v: 1,
+        items: [...this.items.values()].map(e => ({
+          ...e,
+          sources: [...e.sources], reported: [...e.reported], steps: [...e.steps], obs: [...e.obs],
+          places: e.places.map(p => ({ ...p }))
+        })),
+        links: [...this.links.entries()],
+        profiles: this.profiles.map(p => ({ ...p, links: p.links.map(l => ({ ...l })), linkedAccounts: [...p.linkedAccounts] })),
+        infra: [...this.infra.entries()].map(([d, r]) => [d, { ips: [...r.ips], ns: [...r.ns], sources: [...r.sources] }]),
+        notified: [...this.notified.entries()],
+        order: this.order,
+        obsCount: this.obsCount
+      };
+    },
+
+    /**
+     * Replaces this log's contents with a serialised one and returns the log.
+     * The input may come from a case file someone else wrote, so nothing in it is
+     * trusted: every field is type-checked, strings are capped, and only the
+     * fields the log and correlate.js actually read are copied over. Anything
+     * malformed is dropped rather than repaired — a missing entity is a gap, an
+     * invented one is a false lead.
+     */
+    fromJSON(data) {
+      const arr = v => Array.isArray(v) ? v : [];
+      const str = (v, n = 500) => typeof v === "string" ? v.slice(0, n) : null;
+      const num = v => typeof v === "number" && Number.isFinite(v) ? v : null;
+      const strs = v => arr(v).filter(x => typeof x === "string").map(x => x.slice(0, 200));
+      const nums = v => arr(v).filter(x => num(x) !== null);
+
+      this.items = new Map();
+      this.links = new Map();
+      this.profiles = [];
+      this.infra = new Map();
+      this.notified = new Map();
+      if (!data || typeof data !== "object") { this.order = this.obsCount = 0; return this; }
+
+      for (const raw of arr(data.items).slice(0, 5000)) {
+        const key = str(raw?.key, 400), type = str(raw?.type, 40);
+        if (!key || !type) continue;
+        const e = {
+          key, type, label: TYPE_LABELS[type] || type,
+          value: str(raw.value) ?? "", norm: str(raw.norm) ?? "",
+          sources: new Set(strs(raw.sources)), reported: new Set(strs(raw.reported)),
+          steps: new Set(nums(raw.steps)), obs: new Set(nums(raw.obs)),
+          first: num(raw.first) ?? 0,
+          places: arr(raw.places).filter(p => p && typeof p === "object").slice(0, 50)
+            .map(p => ({ name: str(p.name) ?? "", where: str(p.where), query: str(p.query) }))
+        };
+        // The extras that add()'s callers attach (see addAccount, scanPatterns,
+        // observeProfile). A new one has to be listed here or it is lost on restore.
+        if (num(raw.lat) !== null) e.lat = raw.lat;
+        if (num(raw.lon) !== null) e.lon = raw.lon;
+        if (str(raw.platform)) e.platform = str(raw.platform, 100);
+        if (str(raw.handle)) e.handle = str(raw.handle, 200);
+        if (typeof raw.searched === "boolean") e.searched = raw.searched;
+        if (str(raw.date)) e.date = str(raw.date, 40);
+        this.items.set(key, e);
+      }
+      for (const pair of arr(data.links).slice(0, 50000)) {
+        if (Array.isArray(pair) && typeof pair[0] === "string" && num(pair[1]) !== null) this.links.set(pair[0], pair[1]);
+      }
+      for (const p of arr(data.profiles).slice(0, 1000)) {
+        if (!p || typeof p !== "object" || typeof p.account !== "string") continue;
+        const rec = {
+          obs: num(p.obs) ?? 0, tool: str(p.tool, 100) ?? "", platform: str(p.platform, 100) ?? "",
+          account: p.account.slice(0, 400),
+          links: arr(p.links).filter(l => l && typeof l.key === "string" && typeof l.norm === "string")
+            .map(l => ({ key: l.key.slice(0, 400), norm: l.norm.slice(0, 500) })),
+          linkedAccounts: strs(p.linkedAccounts)
+        };
+        if (str(p.place)) rec.place = str(p.place);
+        if (str(p.date)) rec.date = str(p.date, 40);
+        if (str(p.avatarNorm)) rec.avatarNorm = str(p.avatarNorm);
+        this.profiles.push(rec);
+      }
+      for (const pair of arr(data.infra).slice(0, 2000)) {
+        if (!Array.isArray(pair) || typeof pair[0] !== "string" || !pair[1] || typeof pair[1] !== "object") continue;
+        const r = pair[1];
+        this.infra.set(pair[0].slice(0, 300), { ips: new Set(strs(r.ips)), ns: new Set(strs(r.ns)), sources: new Set(strs(r.sources)) });
+      }
+      for (const pair of arr(data.notified).slice(0, 50000)) {
+        if (Array.isArray(pair) && typeof pair[0] === "string" && num(pair[1]) !== null) this.notified.set(pair[0], pair[1]);
+      }
+      // Counters continue past every restored value, so a new observation can
+      // never reuse an obs number and be mistaken for part of an old lookup.
+      let maxObs = 0;
+      for (const e of this.items.values()) for (const o of e.obs) maxObs = Math.max(maxObs, o);
+      for (const p of this.profiles) maxObs = Math.max(maxObs, p.obs);
+      this.obsCount = Math.max(num(data.obsCount) ?? 0, maxObs);
+      const maxFirst = [...this.items.values()].reduce((m, e) => Math.max(m, e.first + 1), 0);
+      this.order = Math.max(num(data.order) ?? 0, maxFirst);
+      return this;
+    },
+
     /** Grouped for display, most-corroborated first within each type. */
     snapshot(limit = 60) {
       const connections = this.connections();
