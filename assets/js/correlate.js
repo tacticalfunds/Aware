@@ -305,11 +305,12 @@ function ruleHandleHandle(items, emit) {
   for (let i = 0; i < accs.length; i++) {
     for (let j = i + 1; j < accs.length; j++) {
       const a = accs[i], b = accs[j];
+      if (!a.norm || !b.norm) continue;
       const sa = stripTrailingDigits(a.norm), sb = stripTrailingDigits(b.norm);
       let strength = null, why = "";
       if (a.norm === b.norm) {
         strength = isRareHandle(a.norm) ? "strong" : "possible";
-        why = a.handle.toLowerCase() === b.handle.toLowerCase()
+        why = String(a.handle || "").toLowerCase() === String(b.handle || "").toLowerCase()
           ? `same handle on ${a.platform} and ${b.platform}`
           : `handles match once case and . _ - are ignored (${a.handle} / ${b.handle})`;
         // Looked up on both platforms by the same string the agent typed: the

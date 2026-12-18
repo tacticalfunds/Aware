@@ -456,6 +456,23 @@ check("invalid phone rejected", api.normPhone("+1 000 000 0000") === null);
   check("garbage in -> empty log", api.makeEntityLog().fromJSON("junk").items.size === 0);
   check("restored malformed log still snapshots", bad.snapshot().total === 1);
 }
+{
+  // Accounts without a handle used to reach the correlator with norm "" and
+  // crash the handle rule (a.handle.toLowerCase()) on every later run.
+  const log = api.makeEntityLog().fromJSON({
+    items: [
+      { key: "username GitHub:a", type: "username", value: "a", sources: ["github_lookup"], reported: ["github_lookup"] },
+      { key: "username GitLab:b", type: "username", value: "b", sources: ["gitlab_lookup"], reported: ["gitlab_lookup"] },
+      { key: "username GitHub:velvetmoth", type: "username", value: "velvetmoth (GitHub)", platform: "GitHub",
+        handle: "velvetmoth", norm: "something-else", sources: ["github_lookup"], reported: ["github_lookup"], obs: [1] }
+    ]
+  });
+  check("handle-less accounts are dropped on restore", log.items.size === 1, String(log.items.size));
+  check("account norm is rebuilt from its handle", log.items.get("username GitHub:velvetmoth")?.norm === "velvetmoth");
+  let threw = null;
+  try { log.connectionNote(); log.snapshot(); } catch (err) { threw = err; }
+  check("correlation survives a malformed restore", !threw, threw && threw.message);
+}
 
 console.log(`${pass} passed, ${fail} failed`);
 if (fail) {

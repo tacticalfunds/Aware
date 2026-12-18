@@ -567,6 +567,15 @@ function makeEntityLog() {
         if (num(raw.lon) !== null) e.lon = raw.lon;
         if (str(raw.platform)) e.platform = str(raw.platform, 100);
         if (str(raw.handle)) e.handle = str(raw.handle, 200);
+        // An account is only comparable through its handle, and the correlator
+        // reads `handle` and `norm` directly. A file that omits the handle (or
+        // carries a norm that does not match it) would otherwise make every later
+        // correlation pass throw, so the account is dropped and its norm rebuilt.
+        if (type === "username") {
+          if (!e.handle || !e.platform) continue;
+          e.norm = handleCore(e.handle, e.platform);
+          if (!e.norm) continue;
+        }
         if (typeof raw.searched === "boolean") e.searched = raw.searched;
         if (str(raw.date)) e.date = str(raw.date, 40);
         this.items.set(key, e);

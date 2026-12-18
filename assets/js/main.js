@@ -513,24 +513,42 @@ function renderEntityBoard(board) {
 
 /* ---------------- Chat ---------------- */
 
+/*
+ * Runs one send, refusing a second while the first is anywhere in flight.
+ * `state.run` alone is not enough: it is only set once the agent starts, and a
+ * send first waits for the case to load and for attached images to be read, so
+ * a second Enter or a suggestion click in that gap would start a second run on
+ * the same history. The flag is taken synchronously, before any await.
+ */
+async function sendOnce(fn) {
+  if (state.run || state.sending) return;
+  state.sending = true;
+  try {
+    await fn();
+  } finally {
+    state.sending = false;
+  }
+}
+
 function wireChat() {
   els.chatForm.addEventListener("submit", async e => {
     e.preventDefault();
     // One investigation at a time: a second send would interleave two runs in
     // one history. The text stays in the box for when this one finishes.
-    if (state.run) return;
-    await state.caseLoaded;
-    const text = els.chatInput.value.trim();
-    if (!text && !state.attachedImages.length) return;
-    els.chatInput.value = "";
-    // Send can land before the file reads finish; wait, or the turn goes out
-    // with the images shown in the transcript but absent from the request.
-    await attachmentsReady();
-    pushUserMessage(
-      text || (state.attachedImages.length > 1 ? "(investigate these images)" : "(investigate this image)"),
-      state.attachedImages
-    );
-    await handleUserQuery(text);
+    await sendOnce(async () => {
+      await state.caseLoaded;
+      const text = els.chatInput.value.trim();
+      if (!text && !state.attachedImages.length) return;
+      els.chatInput.value = "";
+      // Send can land before the file reads finish; wait, or the turn goes out
+      // with the images shown in the transcript but absent from the request.
+      await attachmentsReady();
+      pushUserMessage(
+        text || (state.attachedImages.length > 1 ? "(investigate these images)" : "(investigate this image)"),
+        state.attachedImages
+      );
+      await handleUserQuery(text);
+    });
   });
 
   els.stopBtn.addEventListener("click", () => {
@@ -556,12 +574,11 @@ function wireChat() {
     chip.type = "button";
     chip.className = "suggestion-chip";
     chip.textContent = s;
-    chip.addEventListener("click", async () => {
-      if (state.run) return;
+    chip.addEventListener("click", () => sendOnce(async () => {
       await state.caseLoaded;
       pushUserMessage(s);
       await handleUserQuery(s);
-    });
+    }));
     els.suggestions.appendChild(chip);
   }
 }
@@ -2306,7 +2323,7 @@ function wireCase() {
 }
 
 function refuseWhileRunning() {
-  if (!state.run) return false;
+  if (!state.run && !state.sending) return false;
   window.alert("An investigation is running. Stop it (or let it finish) before opening or starting a case.");
   return true;
 }
