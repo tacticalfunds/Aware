@@ -57,6 +57,10 @@ const BUILD_ID = (() => {
 
 const enc = encodeURIComponent;
 
+// Wikimedia serves thumbnails only at its standard widths (https://w.wiki/GHai);
+// 960 is the step nearest the ~800px the model needs to compare a place.
+const COMMONS_THUMB_WIDTH = 960;
+
 const SOURCES = {
   // --- no credentials required ---
   dns: {
@@ -327,21 +331,24 @@ const SOURCES = {
 
   commons_geosearch: {
     // Every geotagged photo Wikimedia Commons holds within a radius of a point.
-    // iiurlwidth asks for an 800px thumbnail, which is what gets shown to the
-    // model — the originals are frequently 20 MP.
+    // iiurlwidth asks for a 960px thumbnail, which is what gets shown to the
+    // model — the originals are frequently 20 MP. It has to be one of
+    // Wikimedia's standard thumbnail widths (https://w.wiki/GHai): any other
+    // width is refused with a 400 ("Use thumbnail sizes listed on…"), which is
+    // how every Commons photo used to fail at 800px. See COMMONS_THUMB_WIDTH.
     build: p => `https://commons.wikimedia.org/w/api.php?action=query&format=json` +
       `&generator=geosearch&ggsnamespace=6` +
       `&ggscoord=${enc(p.lat)}%7C${enc(p.lon)}` +
       `&ggsradius=${enc(Math.min(Math.max(Number(p.radius) || 500, 10), 10000))}` +
       `&ggslimit=${enc(Math.min(Number(p.limit) || 20, 50))}` +
-      `&prop=imageinfo%7Ccoordinates&iiprop=url%7Cextmetadata%7Cmime&iiurlwidth=800`
+      `&prop=imageinfo%7Ccoordinates&iiprop=url%7Cextmetadata%7Cmime&iiurlwidth=${COMMONS_THUMB_WIDTH}`
   },
   commons_search: {
     // Same, but by name — "Rockmount Ranch Wear", "Union Station Denver".
     build: p => `https://commons.wikimedia.org/w/api.php?action=query&format=json` +
       `&generator=search&gsrnamespace=6&gsrsearch=${enc(p.q)}` +
       `&gsrlimit=${enc(Math.min(Number(p.limit) || 12, 30))}` +
-      `&prop=imageinfo&iiprop=url%7Cextmetadata%7Cmime&iiurlwidth=800`
+      `&prop=imageinfo&iiprop=url%7Cextmetadata%7Cmime&iiurlwidth=${COMMONS_THUMB_WIDTH}`
   },
   openverse: {
     // ~700M openly-licensed images. No key for anonymous use.
