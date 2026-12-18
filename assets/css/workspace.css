@@ -208,3 +208,16 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(4px)}
   .mode-badge::after {content:attr(data-short);font-size:11px}
   .chat-input-row {gap:4px}
 }
+
+/* Case notes and the autosave state sit beside New case. On a phone the header
+   has no room for their labels, so Notes keeps its icon and the save state its
+   colour dot (the full text stays in its tooltip). */
+.chat-header .case-save {font:12px var(--mono);margin-left:4px}
+@media(max-width:560px){
+  .chat-header .notes-label {display:none}
+  .chat-header .case-save {font-size:0;width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}
+  .chat-header .case-save:empty {display:none}
+  .chat-header {gap:4px;padding:9px 10px}
+}
+.case-file-actions {display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.case-file-note {font-size:12px;color:var(--text-dim)}

@@ -100,6 +100,9 @@ catch { document.documentElement.dataset.theme = "watchtower"; }
     <section class="chat-panel">
       <div class="chat-header">
         <span id="newCaseSlot"></span>
+        <button type="button" id="notesBtn" class="font-btn case-btn" aria-expanded="false" aria-controls="caseNotes"
+                title="Your own notes for this case">📝<span class="notes-label"> Notes</span></button>
+        <span id="caseSaveState" class="case-save" role="status" aria-live="polite"></span>
         <div class="chat-header-right">
           <div class="font-size-control" role="group" aria-label="Text size">
             <button type="button" id="fontDown" class="font-btn" aria-label="Smaller text" title="Smaller text">A−</button>
@@ -109,6 +112,16 @@ catch { document.documentElement.dataset.theme = "watchtower"; }
           <button id="monitorBtn" data-icon="split" title="Toggle monitor (Alt+M)" aria-label="Toggle monitor"></button>
           <button id="widenChat" data-icon="expand" aria-label="Full-screen chat" title="Full-screen chat (Alt+F)"></button>
         </div>
+      </div>
+
+      <!-- The user's own notes for the case: saved with it, and sent to the agent
+           with the next message whenever they change. See assets/js/casefile.js. -->
+      <div id="caseNotes" class="case-notes" hidden>
+        <label for="caseNotesInput" class="case-notes-label">Case notes — your own details: known identifiers,
+          background, what you're trying to establish. Saved with the case; the agent gets them with your next
+          message whenever they change.</label>
+        <textarea id="caseNotesInput" rows="5" maxlength="100000"
+                  placeholder="e.g. Handle seen on a forum: @…, an old email: …, they said they live near …"></textarea>
       </div>
 
       <div id="chatMessages" class="chat-messages" aria-live="polite">
@@ -151,7 +164,8 @@ catch { document.documentElement.dataset.theme = "watchtower"; }
         <input id="tableInput" type="file" accept=".csv,.json,.geojson" hidden />
         <input id="chatInput" type="text" autocomplete="off"
                aria-label="Message" placeholder="Ask Aware or add evidence…" />
-        <button type="submit" data-icon="send" aria-label="Send"></button>
+        <button type="submit" id="sendBtn" data-icon="send" aria-label="Send"></button>
+        <button type="button" id="stopBtn" class="stop-btn" hidden>■ Stop</button>
       </form>
       </div>
     </section>
@@ -216,7 +230,15 @@ catch { document.documentElement.dataset.theme = "watchtower"; }
 <dialog id="cases" aria-label="Saved cases">
   <div class="monitor-head"><h2>Local cases</h2><button data-icon="close" id="closeCases" aria-label="Close cases"></button></div>
   <form id="saveCase"><input id="caseName" required maxlength="90" aria-label="Case title" placeholder="Case title" /><button>Save a copy</button></form>
-  <p>Saved on this browser only. Includes messages, images, results and diagrams. Open a case to resume it.</p>
+  <p>Saved on this browser only. Includes messages, images, results and diagrams. Open a case to resume it.
+    The open case is also kept automatically, so it survives a reload.</p>
+  <div class="case-file-actions">
+    <button type="button" id="saveCaseFile" data-icon="download">Save case file (.json)</button>
+    <button type="button" id="openCaseFile">Open case file…</button>
+    <input id="caseFileInput" type="file" accept=".json,application/json" hidden />
+  </div>
+  <p class="case-file-note">A case file moves a case to another browser or device. Only open case files you trust —
+    what is in them is sent to the model with your next message.</p>
   <p id="storageInfo"></p>
   <div id="caseList"></div>
   <p id="caseNotice" role="status"></p>
@@ -358,6 +380,7 @@ catch { document.documentElement.dataset.theme = "watchtower"; }
 <script src="assets/js/area-codes.js"></script>
 <script src="assets/js/tools-data.js"></script>
 <script src="assets/js/chatbot.js"></script>
+<script src="assets/js/correlate.js"></script>
 <script src="assets/js/entities.js"></script>
     <script src="assets/js/proxy.js"></script>
 <script src="assets/js/tools/geo.js"></script>
@@ -371,6 +394,7 @@ catch { document.documentElement.dataset.theme = "watchtower"; }
 <script src="assets/js/tools/records.js"></script>
 <script src="assets/js/live-lookup.js"></script>
 <script src="assets/js/agent.js"></script>
+<script src="assets/js/casefile.js"></script>
 <script src="assets/js/workspace.js"></script>
 <script src="assets/js/media.js"></script>
 <script src="assets/js/models.js"></script>

@@ -3,3 +3,7 @@
 /* Stack link + note on narrow screens instead of squeezing two columns. */
 .manual-links { grid-template-columns: 1fr; gap: 2px; }
 .manual-open-multi { justify-self: start; margin-top: 6px; }
+
+/* Case notes get narrower gutters on a phone. */
+.case-notes { padding: 8px 12px 10px; }
+.case-btn { padding: 5px 6px; }

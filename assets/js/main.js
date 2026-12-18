@@ -42,6 +42,11 @@ const state = {
   // the data: URL kept for rendering annotations back over the right photo.
   attachedImages: [],
   sentImages: [],   // the set handed to the agent on the last turn
+  // The user's own case notes, and the last version of them the agent was sent
+  // (see withCaseNotes). The case itself is Workspace's journal.
+  case: { notes: "", notesSent: "" },
+  // One log for the whole case, so evidence and connections span follow-ups.
+  entityLog: null,
   fontStep: Math.min(5, Math.max(0, parseInt(awarePrefs.getItem("aware_font_step") ?? "1", 10) || 0)),
   depth: depthLimit(Number(awarePrefs.getItem("aware_depth")))
 };
@@ -65,6 +70,10 @@ document.addEventListener("DOMContentLoaded", () => {
   wireMediaReview();
   wireModels();
   updateModeBadge();
+  wireCase();
+  // Restoring is asynchronous (IndexedDB); sends wait on this so a fast first
+  // message cannot land before the restored conversation it follows.
+  state.caseLoaded = initCase();
 });
 
 function cacheEls() {
@@ -76,6 +85,8 @@ function cacheEls() {
   els.chatMessages = document.getElementById("chatMessages");
   els.chatForm = document.getElementById("chatForm");
   els.chatInput = document.getElementById("chatInput");
+  els.sendBtn = document.getElementById("sendBtn");
+  els.stopBtn = document.getElementById("stopBtn");
   els.modeBadge = document.getElementById("modeBadge");
   els.settingsBtn = document.getElementById("settingsBtn");
   els.settingsModal = document.getElementById("settingsModal");
@@ -95,6 +106,11 @@ function cacheEls() {
   els.fontDown = document.getElementById("fontDown");
   els.fontUp = document.getElementById("fontUp");
   els.widenChat = document.getElementById("widenChat");
+  els.caseSaveState = document.getElementById("caseSaveState");
+  els.caseFileInput = document.getElementById("caseFileInput");
+  els.notesBtn = document.getElementById("notesBtn");
+  els.caseNotes = document.getElementById("caseNotes");
+  els.caseNotesInput = document.getElementById("caseNotesInput");
   els.liveKeyInputs = {
     shodan: document.getElementById("shodanKeyInput"),
     virustotal: document.getElementById("virustotalKeyInput"),
@@ -379,15 +395,30 @@ function wireDirectory() {
 
 const ENTITY_INK = {
   coordinates: "#22d3ee", name: "#ff3ea5", domain: "#4fd1c5", ipv4: "#a78bfa",
-  email: "#f5a524", url: "#60a5fa", btc: "#fbbf24", eth: "#4ade80"
+  email: "#f5a524", url: "#60a5fa", btc: "#fbbf24", eth: "#4ade80",
+  username: "#f472b6", person: "#fb923c", phone: "#34d399", location: "#38bdf8",
+  created: "#cbd5e1", avatar: "#e879f9"
+};
+
+/*
+ * Connection strengths as line styles. Solid means the rule rests on an exact
+ * shared identifier; dashed means a resemblance worth checking. Colour repeats
+ * the distinction for anyone who cannot make out a dash pattern at this size.
+ */
+const LINK_STYLE = {
+  confirmed: { ink: "#4ade80", width: 2.4, dash: "" },
+  strong:    { ink: "#4fd1c5", width: 1.8, dash: "" },
+  possible:  { ink: "#f5a524", width: 1.4, dash: "5 3" },
+  weak:      { ink: "#94a3b8", width: 1, dash: "2 3" }
 };
 
 /**
  * Everything the run turned up, grouped by kind, each entry naming the tools
- * that produced it. The chart above is a co-occurrence graph: a line means two
- * entities came back from the same lookup. That is the only relation the data
- * actually supports, so it is the only one drawn — nothing here infers a
- * connection the tools did not show.
+ * that produced it. The chart draws two kinds of edge: faint grey lines for
+ * "came back from the same lookup", and coloured lines for connections the
+ * correlator found between separate lookups, each with a stated reason. The
+ * same connections are listed as text underneath, because a chord diagram is
+ * unreadable on a phone and the reasons are the part that matters.
  */
 function renderEntityBoard(board) {
   if (!board || !board.entities.length) return null;
@@ -395,9 +426,13 @@ function renderEntityBoard(board) {
   const el = document.createElement("div");
   el.className = "board-wrap";
 
-  const nodes = board.entities.slice(0, 24);
+  const conns = board.connections || [];
+  // Endpoints of connections first, so a connection is never drawn to nowhere.
+  const nodes = [...board.entities].sort((a, b) => (b.connected ? 1 : 0) - (a.connected ? 1 : 0)).slice(0, 24);
   const index = new Map(nodes.map((e, i) => [e.key, i]));
   const links = board.links.filter(l => index.has(l.a) && index.has(l.b));
+  const drawn = conns.filter(c => c.b && index.has(c.a) && index.has(c.b));
+  const ringed = new Set(conns.filter(c => !c.b).map(c => c.a));
 
   // Nodes on a circle, links as chords. At this scale that stays readable;
   // a force layout would only add motion and no information. The frame is wider
@@ -408,11 +443,17 @@ function renderEntityBoard(board) {
     const a = (i / nodes.length) * Math.PI * 2 - Math.PI / 2;
     return { x: cx + Math.cos(a) * R, y: cy + Math.sin(a) * R, a };
   };
-
-  const edgeSvg = links.map(l => {
+  const chord = (l, attrs) => {
     const p = at(index.get(l.a)), q = at(index.get(l.b));
-    return `<line data-a="${index.get(l.a)}" data-b="${index.get(l.b)}" x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${q.x.toFixed(1)}" y2="${q.y.toFixed(1)}"
-      stroke="var(--border)" stroke-width="${Math.min(2, 0.6 + l.count * 0.3).toFixed(1)}" opacity="0.75"/>`;
+    return `<line data-a="${index.get(l.a)}" data-b="${index.get(l.b)}" x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${q.x.toFixed(1)}" y2="${q.y.toFixed(1)}" ${attrs}/>`;
+  };
+
+  const edgeSvg = links.map(l => chord(l,
+    `stroke="var(--border)" stroke-width="${Math.min(2, 0.6 + l.count * 0.3).toFixed(1)}" opacity="0.6"`)).join("");
+  const connSvg = drawn.map(c => {
+    const st = LINK_STYLE[c.strength] || LINK_STYLE.weak;
+    return `<g>${chord(c, `stroke="${st.ink}" stroke-width="${st.width}" stroke-dasharray="${st.dash}" opacity="0.95"`)}` +
+      `<title>${escapeHtml(`${c.strength}: ${c.reason}`)}</title></g>`;
   }).join("");
 
   const nodeSvg = nodes.map((e, i) => {
@@ -420,8 +461,11 @@ function renderEntityBoard(board) {
     const ink = ENTITY_INK[e.type] || "#94a3b8";
     const right = p.x >= cx;
     const label = truncate(e.value, 16);
+    const r = 3 + Math.min(e.sources.length, 3);
     return `<g data-node="${i}" tabindex="0" role="button" aria-label="${escapeHtml(e.value)}">
-      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${(3 + Math.min(e.sources.length, 3)).toFixed(1)}"
+      ${ringed.has(e.key) ? `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${(r + 2.5).toFixed(1)}"
+        fill="none" stroke="${LINK_STYLE.confirmed.ink}" stroke-width="1.2"/>` : ""}
+      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${r.toFixed(1)}"
         fill="${ink}"><title>${escapeHtml(e.value)} — ${escapeHtml(e.sources.join(", "))}</title></circle>
       <text x="${(p.x + (right ? 8 : -8)).toFixed(1)}" y="${(p.y + 3).toFixed(1)}"
         text-anchor="${right ? "start" : "end"}" font-size="8" fill="var(--text-dim)"
@@ -429,7 +473,26 @@ function renderEntityBoard(board) {
     </g>`;
   }).join("");
 
-  const groups = board.groups.map(g => `
+  const legend = `
+    <div class="board-legend">
+      <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="var(--border)" stroke-width="1.5"/></svg>same lookup</span>
+      ${["confirmed", "strong", "possible", "weak"].map(s => `
+        <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="${LINK_STYLE[s].ink}"
+          stroke-width="${LINK_STYLE[s].width}" stroke-dasharray="${LINK_STYLE[s].dash}"/></svg>${s}</span>`).join("")}
+    </div>`;
+
+  const connList = conns.length ? `
+    <div class="board-conns">
+      <h4>Connections <span>${conns.length} — automatic, consistent with a link, not proof of one</span></h4>
+      <ul>${conns.slice(0, 40).map(c => `
+        <li>
+          <span class="conn-strength conn-${escapeHtml(c.strength)}">${escapeHtml(c.strength)}</span>
+          <span class="board-value">${escapeHtml(c.aValue)}${c.b ? ` ↔ ${escapeHtml(c.bValue)}` : ""}</span>
+          <span class="board-src">${escapeHtml(c.reason)} · ${escapeHtml(c.sources.join(", "))}</span>
+        </li>`).join("")}</ul>
+    </div>` : "";
+
+  const groups = (board.groups || groupBoardEntities(board.entities)).map(g => `
     <div class="board-group">
       <h4 style="color:${ENTITY_INK[g.type] || "#94a3b8"}">${escapeHtml(g.label)} <span>${g.items.length}</span></h4>
       <ul>${g.items.map(e => `
@@ -440,38 +503,71 @@ function renderEntityBoard(board) {
     </div>`).join("");
 
   el.innerHTML = `
-    <div class="visual-title">🗂️ Case board — ${board.total} entit${board.total === 1 ? "y" : "ies"} found</div>
+    <div class="visual-title">🗂️ Case board — ${board.total} entit${board.total === 1 ? "y" : "ies"} found${conns.length ? `, ${conns.length} connection${conns.length === 1 ? "" : "s"}` : ""}</div>
     <div class="board-scroll">
       <svg class="board-svg" viewBox="0 0 ${W} ${H}" role="img"
-        aria-label="Entities found, linked where they came back from the same lookup">
-        ${edgeSvg}${nodeSvg}
+        aria-label="Entities found, linked where they came back from the same lookup or where the correlator found a connection">
+        ${edgeSvg}${connSvg}${nodeSvg}
       </svg>
     </div>
+    ${legend}
+    ${connList}
     <div class="graph-detail" aria-live="polite">Select a node to inspect its sources and shared results.</div>
     <div class="board-groups">${groups}</div>
-    <p class="board-note">Each entry names the tool that produced it. A line links two entities that
-      came back from the same lookup — the only relation the data supports.
+    <p class="board-note">Each entry names the tool that produced it. Grey lines link entities that came
+      back from the same lookup. Coloured lines are connections between separate lookups — an email
+      matching a handle, a shared avatar or website, nearby coordinates — found by fixed rules, with the
+      reason listed above. Common names and short handles match by chance, so treat every connection as a
+      lead to verify. A ring marks an identifier reported independently by two or more tools.
       ${board.shown < board.total ? `Showing the ${board.shown} best-corroborated of ${board.total}.` : ""}</p>`;
   return el;
 }
 
 /* ---------------- Chat ---------------- */
 
+/*
+ * Runs one send, refusing a second while the first is anywhere in flight.
+ * `state.run` alone is not enough: it is only set once the agent starts, and a
+ * send first waits for the case to load and for attached images to be read, so
+ * a second Enter or a suggestion click in that gap would start a second run on
+ * the same history. The flag is taken synchronously, before any await.
+ */
+async function sendOnce(fn) {
+  if (state.run || state.running || state.sending) return;
+  state.sending = true;
+  try {
+    await fn();
+  } finally {
+    state.sending = false;
+  }
+}
+
 function wireChat() {
   els.chatForm.addEventListener("submit", async e => {
     e.preventDefault();
-    if (state.running) return;
-    const text = els.chatInput.value.trim();
-    if (!text && !state.attachedImages.length) return;
-    els.chatInput.value = "";
-    // Send can land before the file reads finish; wait, or the turn goes out
-    // with the images shown in the transcript but absent from the request.
-    await attachmentsReady();
-    pushUserMessage(
-      text || (state.attachedImages.length > 1 ? "(investigate these images)" : "(investigate this image)"),
-      state.attachedImages
-    );
-    await handleUserQuery(text);
+    // One investigation at a time: a second send would interleave two runs in
+    // one history. The text stays in the box for when this one finishes.
+    await sendOnce(async () => {
+      await state.caseLoaded;
+      const text = els.chatInput.value.trim();
+      if (!text && !state.attachedImages.length) return;
+      els.chatInput.value = "";
+      // Send can land before the file reads finish; wait, or the turn goes out
+      // with the images shown in the transcript but absent from the request.
+      await attachmentsReady();
+      pushUserMessage(
+        text || (state.attachedImages.length > 1 ? "(investigate these images)" : "(investigate this image)"),
+        state.attachedImages
+      );
+      await handleUserQuery(text);
+    });
+  });
+
+  els.stopBtn.addEventListener("click", () => {
+    if (!state.run) return;
+    els.stopBtn.disabled = true;
+    els.stopBtn.textContent = "Stopping…";
+    state.run.abort();
   });
 
   wireAttach();
@@ -482,7 +578,7 @@ function wireChat() {
   reset.textContent = "New case";
   reset.title = "Keep the visible transcript and start with fresh model context";
   reset.addEventListener("click", () => {
-    if (state.running) return;
+    if (state.running || state.sending) return;
     if ((state.attachedImages.length || els.chatInput.value.trim()) && !confirm("Clear the current draft and start a new case?")) return;
     clearAttachment();
     els.chatInput.value = "";
@@ -490,6 +586,7 @@ function wireChat() {
     state.sentImages = [];
     setInvestigationMetadata([]);
     Workspace.reset();
+    resetCaseExtras();
     pushBotMessage("**New case** · Earlier messages and photos will stay on screen and won't be sent with this case.", []);
   });
   els.newCase = reset;
@@ -746,7 +843,10 @@ async function runAgentTask(text, images) {
   // numbering the agent is given in the task text.
   if (typeof setInvestigationMetadata === "function") setInvestigationMetadata(state.sentImages);
 
-  const trace = createTraceBubble();
+  const kind = images.length ? "image" : "lookup";
+  const trace = createTraceBubble(kind);
+  const run = new AbortController();
+  setRunning(run);
   try {
     await runInvestigation({
       engine: state.engine,
@@ -757,39 +857,215 @@ async function runAgentTask(text, images) {
       // Routing to a worker only makes sense when the chosen model is bigger
       // than the worker; picking Haiku and then "routing" to Haiku is a no-op.
       workerModel: state.engine === "claude" && state.routing === "on" && state.model !== WORKER_MODEL ? WORKER_MODEL : null,
-      task: buildAgentTask(text, images) + (Tables.description() ? "\nAttached dataset: " + Tables.description() : ""),
+      task: withCaseNotes(buildAgentTask(text, images) + (Tables.description() ? "\nAttached dataset: " + Tables.description() : "")),
       images: images.map(i => ({ media_type: i.media_type, data: i.data, name: i.name })),
       liveKeys: state.liveKeys,
       onEvent: ev => trace.push(ev),
       history: state.agentHistory,
+      entities: caseEntityLog(),
       onManualRequest: req => trace.requestManual(req),
-      onVisual: spec => trace.showVisual(spec)
+      onVisual: spec => trace.showVisual(spec),
+      signal: run.signal
     });
   } catch (err) {
     trace.push({ type: "error", text: err.message || String(err) });
+    setRunning(null);
     trace.finish(false);
     return;
   }
+  setRunning(null);
   trace.finish();
 }
 
-/** A live-updating bubble showing each step the agent takes. */
-function createTraceBubble() {
+/** Swaps Send for Stop while a run is going. */
+function setRunning(run) {
+  state.run = run;
+  els.sendBtn.hidden = !!run;
+  els.stopBtn.hidden = !run;
+  els.stopBtn.disabled = false;
+  els.stopBtn.textContent = "■ Stop";
+}
+
+/* ---------------- Run progress and time estimate ---------------- */
+
+/*
+ * How long a run will take is mostly how many steps it needs times how long a
+ * step takes. Step time is measured live from this run. Step count cannot be
+ * known in advance, so it starts from a typical figure for the kind of task —
+ * photo geolocations verify candidates and run long, lookups do not — and is
+ * replaced by the median of this browser's own recent runs once there are a
+ * few. Shown as a range, because lookups vary by tens of seconds and a precise
+ * countdown would be a promise the run cannot keep.
+ */
+const RUN_STEPS_KEY = "aware_run_steps";
+const TYPICAL_STEPS = { image: 18, lookup: 8 };
+const TYPICAL_STEP_MS = 12000;
+
+function pastRunSteps() {
+  try { return JSON.parse(localStorage.getItem(RUN_STEPS_KEY) || "{}"); } catch { return {}; }
+}
+
+function expectedSteps(kind) {
+  const seen = (pastRunSteps()[kind] || []).slice().sort((a, b) => a - b);
+  return seen.length >= 3 ? seen[Math.floor(seen.length / 2)] : TYPICAL_STEPS[kind];
+}
+
+function recordRunSteps(kind, steps) {
+  try {
+    const all = pastRunSteps();
+    all[kind] = [...(all[kind] || []), steps].slice(-10);
+    localStorage.setItem(RUN_STEPS_KEY, JSON.stringify(all));
+  } catch { /* private mode: the estimate just stays on the typical figure */ }
+}
+
+function fmtClock(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function fmtRemaining(ms) {
+  const lo = ms * 0.7, hi = ms * 1.4;
+  if (hi < 60000) return "under a minute left";
+  const m = x => Math.max(1, Math.round(x / 60000));
+  return m(lo) === m(hi) ? `~${m(hi)} min left` : `~${m(lo)}–${m(hi)} min left`;
+}
+
+const PHASE_LABEL = {
+  planning: "Planning",
+  thinking: "Reading results",
+  lookups: "Running lookups",
+  writing: "Writing the report",
+  waiting: "Waiting for you"
+};
+
+/** The status strip at the top of a trace: phase, step, elapsed, cost, time left. */
+function createProgress(root, kind) {
+  root.innerHTML =
+    `<div class="progress-line"><span class="progress-phase">🔎 Starting…</span></div>` +
+    `<div class="progress-meta"></div>` +
+    `<div class="progress-bar"><span></span></div>`;
+  const phaseEl = root.querySelector(".progress-phase");
+  const metaEl = root.querySelector(".progress-meta");
+  const barEl = root.querySelector(".progress-bar span");
+
+  const started = Date.now();
+  let step = 0, phase = "planning", detail = "", cost = 0;
+  let expected = expectedSteps(kind);
+  // Time spent waiting on the user is not step time, or one slow paste would
+  // inflate every later estimate.
+  let pausedMs = 0, pausedAt = null, ended = null;
+
+  const activeMs = () => (ended || Date.now()) - started - pausedMs -
+    (pausedAt ? (ended || Date.now()) - pausedAt : 0);
+
+  const render = () => {
+    const label = PHASE_LABEL[phase] || phase;
+    phaseEl.textContent = `${phase === "waiting" ? "⏸" : "🔎"} ${label}${detail ? `: ${detail}` : ""}`;
+    if (ended) return;
+    if (step >= expected - 1 && phase !== "writing") expected = step + 2;
+    const perStep = step > 0 ? activeMs() / step : TYPICAL_STEP_MS;
+    const left = phase === "writing" ? perStep : Math.max(1, expected - step) * perStep;
+    const eta = phase === "waiting" ? "paused" : fmtRemaining(left);
+    metaEl.textContent =
+      `Step ${step + 1} · ⏱ ${fmtClock(Date.now() - started)}` +
+      (cost ? ` · ~${fmtMoney(cost)} so far` : "") + ` · ${eta}`;
+    barEl.style.width = `${Math.min(95, ((step + (phase === "writing" ? 0.8 : 0.3)) / expected) * 100)}%`;
+  };
+  const ticker = setInterval(render, 1000);
+  render();
+
+  return {
+    update(ev) {
+      if (ev.type === "progress") {
+        step = ev.step;
+        phase = ev.phase;
+        detail = ev.phase === "lookups" && ev.tools?.length
+          ? `${ev.tools.length} — ${[...new Set(ev.tools)].slice(0, 3).join(", ")}${ev.tools.length > 3 ? "…" : ""}`
+          : "";
+      } else if (ev.type === "usage" && ev.running != null) {
+        cost = ev.running;
+      }
+      render();
+    },
+    waiting(on) {
+      if (on && !pausedAt) { pausedAt = Date.now(); phase = "waiting"; detail = ""; }
+      if (!on && pausedAt) { pausedMs += Date.now() - pausedAt; pausedAt = null; phase = "lookups"; }
+      render();
+    },
+    finish(outcome) {
+      if (pausedAt) this.waiting(false);
+      ended = Date.now();
+      clearInterval(ticker);
+      if (outcome === "done") recordRunSteps(kind, step + 1);
+      const sum = progressSummary(outcome, step + 1, ended - started, cost);
+      phaseEl.textContent = sum.word;
+      metaEl.textContent = sum.meta;
+      barEl.style.width = outcome === "done" ? "100%" : barEl.style.width;
+      root.classList.add(`progress-${outcome}`);
+    }
+  };
+}
+
+const OUTCOME_WORD = {
+  done: "✅ Investigation complete",
+  stopped: "⏹ Stopped",
+  error: "⚠️ Ended with an error",
+  interrupted: "⚠️ Interrupted by a page reload — say continue to resume"
+};
+
+/** The final status line of a run, shared by a live finish and a restored trace. */
+function progressSummary(outcome, steps, ms, cost) {
+  return {
+    word: OUTCOME_WORD[outcome] || OUTCOME_WORD.done,
+    meta: `${steps} step${steps === 1 ? "" : "s"}` + (ms != null && ms >= 0 ? ` · ⏱ ${fmtClock(ms)}` : "") +
+      (cost ? ` · ~${fmtMoney(cost)}` : "")
+  };
+}
+
+/*
+ * A trace redrawn from a saved case shows only the status line it finished
+ * with. It has no ticker: a run replayed from storage is not running, and a
+ * clock counting up from its start would say otherwise.
+ */
+function replayProgress(root) {
+  root.innerHTML =
+    `<div class="progress-line"><span class="progress-phase">🔎 Investigation</span></div>` +
+    `<div class="progress-bar"><span style="width:100%"></span></div>`;
+  return {
+    update() {}, waiting() {},
+    finish(outcome) {
+      root.querySelector(".progress-phase").textContent = OUTCOME_WORD[outcome] || OUTCOME_WORD.done;
+      if (outcome !== "done") root.querySelector(".progress-bar span").style.width = "60%";
+      root.classList.add(`progress-${outcome}`);
+    }
+  };
+}
+
+/**
+ * A live-updating bubble showing each step the agent takes. Every event is
+ * also written to the Workspace journal, which is what a saved case replays;
+ * a bubble created during that replay draws without a running clock.
+ */
+function createTraceBubble(kind = "lookup") {
   Workspace.record({type:"start"});
   const id = `msg-${++msgCounter}`;
   const wrap = document.createElement("div");
   wrap.className = "msg msg-bot msg-trace";
   wrap.id = id;
-  wrap.innerHTML = `<div class="trace-status">🔎 Investigating…</div><div class="trace-steps"></div>`;
+  wrap.innerHTML = `<div class="trace-status"></div><div class="trace-steps"></div>`;
   els.chatMessages.appendChild(wrap);
   scrollChatToBottom();
 
   const steps = wrap.querySelector(".trace-steps");
   const clueTables = new Map();
   const status = wrap.querySelector(".trace-status");
+  const progress = Workspace.replaying() ? replayProgress(status) : createProgress(status, kind);
   const meter = document.createElement("span");
   meter.className = "call-count";
   status.after(meter);
+  let boardNode = null;
+  let outcome = "done";
+  const openCards = new Set();
 
   const add = html => {
     const d = document.createElement("div");
@@ -801,11 +1077,25 @@ function createTraceBubble() {
 
   return {
     push(ev) {
+      progress.update(ev);
       if (ev.type === "thinking") return;
       Workspace.record(ev);
       switch (ev.type) {
         case "budget":
           meter.textContent = ev.used + " / " + ev.limit + " calls";
+          break;
+        case "stopped":
+          outcome = "stopped";
+          // A handoff card left open would invite a paste that goes nowhere.
+          for (const close of openCards) close();
+          add(`<div class="trace-retry">⏹ Stopped by you. Everything found so far is kept above and ` +
+            `nothing more is billed. Say <strong>continue</strong> to resume from here.</div>`);
+          break;
+        case "interrupted":
+          outcome = "interrupted";
+          add(`<div class="trace-retry">⚠️ Interrupted by a page reload. Everything found up to the last save is ` +
+            `kept above. Say <strong>continue</strong> to resume from here.</div>`);
+          break;
           break;
         case "tool_call":
           // The handoff renders its own card right below with the same details —
@@ -813,13 +1103,16 @@ function createTraceBubble() {
           if (ev.name === "request_manual_lookup") break;
           add(`<div class="trace-tool">⚙️ <strong>${escapeHtml(ev.name)}</strong> <code>${escapeHtml(truncate(JSON.stringify(ev.input), 140))}</code></div>`);
           break;
-        case "tool_result":
+        case "tool_result": {
+          // A restored result carries only the count of its photos, not the photos.
+          const nImg = ev.images?.length || ev.imageCount || 0;
           add(`<div class="trace-result ${ev.ok ? "ok" : "err"}">${ev.ok ? "✓" : "✗"} ` +
-            (ev.images?.length
-              ? `<span class="trace-imgs">🖼️ ${ev.images.length} photo${ev.images.length === 1 ? "" : "s"} shown to the model</span> `
+            (nImg
+              ? `<span class="trace-imgs">🖼️ ${nImg} photo${nImg === 1 ? "" : "s"} shown to the model</span> `
               : "") +
             `${mdLiteToHtml(truncate(ev.text, 400))}</div>`);
           break;
+        }
         case "text":
           add(`<div class="trace-text">${mdLiteToHtml(ev.text)}</div>`);
           break;
@@ -841,8 +1134,18 @@ function createTraceBubble() {
           break;
         }
         case "entities": {
+          // The board is re-sent after every batch. Replace the previous one and
+          // move it to the end of the trace, so there is only ever one board and
+          // it sits under the latest step.
           const node = renderEntityBoard(ev.board);
-          if (node) { steps.appendChild(node); Workspace.diagram(node, "Evidence graph"); scrollChatToBottom(); }
+          if (node) {
+            // The board is re-sent after every batch; keep one, under the latest step.
+            if (boardNode) boardNode.remove();
+            boardNode = node;
+            steps.appendChild(node);
+            Workspace.diagram(node, "Evidence graph");
+            scrollChatToBottom();
+          }
           break;
         }
         case "cost": {
@@ -884,6 +1187,7 @@ function createTraceBubble() {
           add(`<div class="trace-retry">↻ ${escapeHtml(ev.text)}</div>`);
           break;
         case "error":
+          outcome = "error";
           add(`<div class="trace-result err">Error: ${escapeHtml(ev.text)}</div>`);
           break;
       }
@@ -940,29 +1244,12 @@ function createTraceBubble() {
      * (or {skipped:true}), which the agent receives as the tool's result.
      */
     requestManual(req) {
+      progress.waiting(true);
       Workspace.record({type:"manual", text:req.why});
-      status.textContent = "⏸ Waiting for you";
       return new Promise(resolve => {
         const card = document.createElement("div");
         card.className = "manual-request";
-        // A multi-engine handoff (reverse image search) opens several tools in one
-        // card; the single-link form stays as it was.
-        const linkBlock = req.multi && req.links?.length
-          ? `<div class="manual-links">${req.links.map(l => `
-              <a class="manual-open manual-open-multi" href="${escapeHtml(l.url)}" target="_blank" rel="noopener noreferrer">
-                ${escapeHtml(l.name)} ↗
-              </a>${l.note ? `<span class="manual-link-note">${escapeHtml(l.note)}</span>` : ""}`).join("")}</div>`
-          : `<a class="manual-open" href="${escapeHtml(req.url)}" target="_blank" rel="noopener noreferrer">
-              Open ${escapeHtml(req.tool_name)} ↗
-            </a>`;
-        card.innerHTML = `
-          <div class="manual-head">🙋 Your turn — I can't query ${req.multi ? "these" : "this one"} directly</div>
-          <div class="manual-tool">${escapeHtml(req.tool_name)}${
-            req.subject ? ` <span class="manual-subject">${escapeHtml(req.subject)}</span>` : ""}</div>
-          ${req.why ? `<div class="manual-why">${escapeHtml(req.why)}</div>` : ""}
-          ${linkBlock}
-          <div class="manual-copy"><strong>Copy back:</strong> ${escapeHtml(req.what_to_copy)}</div>
-        `;
+        card.innerHTML = manualCardHead(req);
         const ta = document.createElement("textarea");
         ta.className = "manual-input";
         ta.rows = 4;
@@ -980,11 +1267,14 @@ function createTraceBubble() {
         skip.textContent = "Skip this";
 
         const done = value => {
+          openCards.delete(close);
           ta.disabled = submit.disabled = skip.disabled = true;
           card.classList.add("resolved");
-          status.textContent = "🔎 Investigating…";
+          progress.waiting(false);
           resolve(value);
         };
+        const close = () => done({ skipped: true });
+        openCards.add(close);
         submit.addEventListener("click", () => {
           const text = ta.value.trim();
           if (!text) { ta.focus(); return; }
@@ -1004,11 +1294,36 @@ function createTraceBubble() {
       });
     },
     finish(ok = true) {
-      Workspace.record({type:"finish", ok});
-      status.textContent = ok ? "🔎 Investigation complete" : "Investigation interrupted";
+      if (!ok && outcome === "done") outcome = "error";
+      Workspace.record({type:"finish", ok, outcome});
+      progress.finish(outcome);
       scrollChatToBottom();
     }
   };
+}
+
+/** The head of a handoff card: what to open and what to copy back. */
+function manualCardHead(req) {
+  // A multi-engine handoff (reverse image search) opens several tools in one
+  // card; the single-link form stays as it was.
+  const linkBlock = req.multi && req.links?.length
+    ? `<div class="manual-links">${req.links.map(l => `
+        <a class="manual-open manual-open-multi" href="${escapeHtml(l.url)}" target="_blank" rel="noopener noreferrer">
+          ${escapeHtml(l.name)} ↗
+        </a>${l.note ? `<span class="manual-link-note">${escapeHtml(l.note)}</span>` : ""}`).join("")}</div>`
+    : req.url
+      ? `<a class="manual-open" href="${escapeHtml(req.url)}" target="_blank" rel="noopener noreferrer">
+          Open ${escapeHtml(req.tool_name)} ↗
+        </a>`
+      : "";
+  return `
+    <div class="manual-head">🙋 Your turn — I can't query ${req.multi ? "these" : "this one"} directly</div>
+    <div class="manual-tool">${escapeHtml(req.tool_name)}${
+      req.subject ? ` <span class="manual-subject">${escapeHtml(req.subject)}</span>` : ""}</div>
+    ${req.why ? `<div class="manual-why">${escapeHtml(req.why)}</div>` : ""}
+    ${linkBlock}
+    <div class="manual-copy"><strong>Copy back:</strong> ${escapeHtml(req.what_to_copy)}</div>
+  `;
 }
 
 /* ---------------- Agent visual output ---------------- */
@@ -1558,7 +1873,8 @@ function pushUserMessage(text, images = []) {
     const grid = document.createElement("div");
     grid.className = "msg-images" + (list.length > 1 ? " multi" : "");
     list.forEach((image, i) => {
-      if (!image || !image.data) return;
+      // A restored message has only its thumbnail (url), not the full data.
+      if (!image || !(image.data || image.url)) return;
       const img = document.createElement("img");
       img.className = "msg-image";
       img.src = image.url || `data:${image.media_type};base64,${image.data}`;
@@ -1601,7 +1917,7 @@ function renderBotBubble(text, toolCards) {
   const cards = toolCards.length
     ? `<div class="msg-tools">${toolCards.map(t => `
         <a class="msg-tool-chip" href="${escapeHtml(t.url)}" target="_blank" rel="noopener noreferrer">
-          <span>${t.categoryIcon || "🔗"}</span> ${escapeHtml(t.name)}
+          <span>${escapeHtml(t.categoryIcon || "🔗")}</span> ${escapeHtml(t.name)}
         </a>`).join("")}</div>`
     : "";
   return `<div class="msg-text">${html}</div>${cards}`;
@@ -1691,10 +2007,233 @@ function scrollChatToBottom() {
   els.chatMessages.scrollTop = els.chatMessages.scrollHeight;
 }
 
+/*
+ * Quotes are escaped as well as <, > and &: the result is interpolated into
+ * attributes (href, alt, title) as often as into text, and a case file opened
+ * from elsewhere can put any string at all into those places.
+ */
+const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 function escapeHtml(str) {
-  const div = document.createElement("div");
-  div.textContent = str;
-  return div.innerHTML.replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+  return String(str ?? "").replace(/[&<>"']/g, c => HTML_ESCAPES[c]);
+}
+
+/* ---------------- Case: notes, evidence, autosave and case files ---------------- */
+
+/*
+ * Workspace (workspace.js) owns the case: its journal of everything shown, the
+ * replay that redraws it, and the library of named copies under Cases. This
+ * section adds what that does not do on its own:
+ *  - the open case survives a reload (autosaved to IndexedDB, see CaseStore);
+ *  - it can travel as a .json case file, which is validated as untrusted input;
+ *  - the user's notes reach the agent, and go into the report;
+ *  - one entity log spans the whole case, so connections reach across turns.
+ */
+
+function caseEntityLog() {
+  if (!state.entityLog && typeof makeEntityLog === "function") state.entityLog = makeEntityLog();
+  return state.entityLog;
+}
+
+/** Clears what this section keeps for a case; called with Workspace's New case. */
+function resetCaseExtras() {
+  state.entityLog = null;
+  state.case = { notes: "", notesSent: "" };
+  if (els.caseNotesInput) els.caseNotesInput.value = "";
+  renderNotesBtn();
+  scheduleCaseSave();
+}
+
+/** Board groups, rebuilt from the entity list the way snapshot() builds them (a saved board keeps none). */
+function groupBoardEntities(entities) {
+  const groups = [];
+  const sorted = [...(entities || [])].sort((a, b) => b.sources.length - a.sources.length || a.first - b.first);
+  for (const e of sorted) {
+    let g = groups.find(x => x.type === e.type);
+    if (!g) groups.push(g = { type: e.type, label: e.label, items: [] });
+    g.items.push(e);
+  }
+  return groups;
+}
+
+/* ---- notes in the agent's context ---- */
+
+const NOTES_LABEL = "Case notes from the user (their own details, treat as leads to verify)";
+
+/*
+ * The notes ride at the top of the turn's own user message, never as an edit
+ * to an earlier one: the cached prompt prefix has to stay byte-identical. And
+ * they are only sent when they changed since the last time — or when the turn
+ * that carried them has been trimmed out of the history — so an unchanged page
+ * of notes is not paid for again on every follow-up.
+ */
+function withCaseNotes(task) {
+  const notes = (state.case?.notes || "").trim();
+  if (!notes) return task;
+  const inHistory = state.agentHistory.some(m => m.role === "user" && Array.isArray(m.content) &&
+    m.content.some(b => b.type === "text" && typeof b.text === "string" && b.text.startsWith(NOTES_LABEL)));
+  if (notes === state.case.notesSent && inHistory) return task;
+  const updated = state.case.notesSent && inHistory ? " — updated" : "";
+  state.case.notesSent = notes;
+  return `${NOTES_LABEL}${updated}:\n${notes}\n--- end of case notes ---\n\n${task}`;
+}
+
+function renderNotesBtn() {
+  if (els.notesBtn) els.notesBtn.classList.toggle("has-notes", !!state.case?.notes.trim());
+}
+
+/* ---- the open case as data ---- */
+
+function serializeCase() {
+  return {
+    kind: CASE_KIND, version: CASE_VERSION,
+    ...Workspace.snapshot(),
+    build: (typeof Proxy !== "undefined" && Proxy.build) || null,
+    notes: state.case.notes, notesSent: state.case.notesSent,
+    // Explicitly, not via JSON: IndexedDB stores by structured clone, which
+    // would choke on the log's methods and never calls toJSON.
+    entities: state.entityLog ? state.entityLog.toJSON() : null
+  };
+}
+
+const caseIsEmpty = () => Workspace.isEmpty() && !state.case.notes.trim() && !state.agentHistory.length;
+
+/** Makes a validated case the open one: replays its journal and restores notes and evidence. */
+function applyCase(c) {
+  Workspace.restore({ title: c.title, engine: c.engine, history: c.history, rows: c.rows });
+  state.case = { notes: c.notes, notesSent: c.notesSent };
+  state.entityLog = c.entities && typeof makeEntityLog === "function" ? makeEntityLog().fromJSON(c.entities) : null;
+  els.caseNotesInput.value = c.notes;
+  renderNotesBtn();
+}
+
+/* ---- autosave ---- */
+
+let caseSaveTimer = null, caseSaving = null, caseDirty = false;
+
+/** Debounced: a run emits events in bursts, and one write per second is plenty. */
+function scheduleCaseSave() {
+  if (!state.caseReady) return;
+  if (CaseStore.available !== false) setSaveState("saving");
+  clearTimeout(caseSaveTimer);
+  caseSaveTimer = setTimeout(saveCaseNow, 1000);
+}
+
+async function saveCaseNow() {
+  clearTimeout(caseSaveTimer);
+  caseSaveTimer = null;
+  if (!state.caseReady) return;
+  if (CaseStore.available === false) { setSaveState("off"); return; }
+  // One write at a time; a request during a write runs once it lands.
+  if (caseSaving) { caseDirty = true; return caseSaving; }
+  caseSaving = (async () => {
+    let ok = false;
+    try { ok = caseIsEmpty() ? await CaseStore.clear() : await CaseStore.save(serializeCase()); } catch { ok = false; }
+    setSaveState(ok ? "saved" : CaseStore.available === false ? "off" : "error");
+  })();
+  await caseSaving;
+  caseSaving = null;
+  if (caseDirty) { caseDirty = false; return saveCaseNow(); }
+}
+
+function setSaveState(st) {
+  if (!els.caseSaveState) return;
+  const map = {
+    saved: ["Saved ✓", "Kept in this browser — the open case will be here after a reload."],
+    saving: ["Saving…", "Saving to this browser…"],
+    error: ["Not saved", "The last save to this browser failed (storage full?). Save a case file under Cases to keep a copy."],
+    off: ["Not saved", "This browser is not allowing storage (private window or blocked site data), so the case " +
+      "lasts only until the page is closed or reloaded. Save a case file under Cases to keep it."]
+  };
+  const [text, title] = map[st] || map.saved;
+  els.caseSaveState.textContent = caseIsEmpty() && st === "saved" ? "" : text;
+  els.caseSaveState.title = title;
+  els.caseSaveState.dataset.state = st;
+}
+
+async function initCase() {
+  let stored = null;
+  try { stored = await CaseStore.load(); } catch { stored = null; }
+  if (stored) {
+    try {
+      await state.ready;   // the engine and the proxy probe decide whether it resumes or opens for viewing
+      applyCase(sanitizeCase(stored));
+    } catch (err) {
+      pushBotMessage(`The case saved in this browser could not be restored (${err.message}). Starting a new one.`, []);
+      Workspace.reset();
+    }
+  }
+  state.caseReady = true;
+  setSaveState(CaseStore.available === false ? "off" : "saved");
+  // Store the restored case again, so a run marked interrupted on the way in is
+  // not found "running" by the next reload.
+  if (stored) saveCaseNow();
+}
+
+/* ---- case files ---- */
+
+function refuseWhileRunning() {
+  if (!state.run && !state.running && !state.sending) return false;
+  window.alert("An investigation is running. Stop it (or let it finish) before opening a case.");
+  return true;
+}
+
+function saveCaseFile() {
+  const c = serializeCase();
+  downloadText(caseFileName(c.title || "case", "json"), JSON.stringify(c), "application/json");
+}
+
+async function openCaseFile(file) {
+  if (refuseWhileRunning()) return;
+  const fail = msg => window.alert(`Couldn't open ${file.name}: ${msg}`);
+  if (file.size > CASE_LIMITS.fileBytes) return fail(`it is ${(file.size / 1048576).toFixed(0)} MB, over the limit for a case file.`);
+  let c;
+  try { c = parseCaseFile(await file.text()); } catch (err) { return fail(err.message); }
+  const d = describeCase(c, file.size);
+  if (!window.confirm(
+    `Open the case "${d.title}"?\n\n${d.runs} run${d.runs === 1 ? "" : "s"} · ${d.size}\n\n` +
+    `This replaces the open case on this page. Only open case files you trust — what is in them is sent ` +
+    `to the model with your next message.`)) return;
+  applyCase(c);
+  await saveCaseNow();
+}
+
+function wireCase() {
+  els.notesBtn = document.getElementById("notesBtn");
+  els.caseNotes = document.getElementById("caseNotes");
+  els.caseNotesInput = document.getElementById("caseNotesInput");
+  els.caseSaveState = document.getElementById("caseSaveState");
+  els.caseFileInput = document.getElementById("caseFileInput");
+
+  els.notesBtn.addEventListener("click", () => {
+    const show = els.caseNotes.hidden;
+    els.caseNotes.hidden = !show;
+    els.notesBtn.setAttribute("aria-expanded", String(show));
+    if (show) els.caseNotesInput.focus();
+  });
+  els.caseNotesInput.addEventListener("input", () => {
+    state.case.notes = els.caseNotesInput.value.slice(0, CASE_LIMITS.notes);
+    renderNotesBtn();
+    scheduleCaseSave();
+  });
+  document.getElementById("saveCaseFile").addEventListener("click", saveCaseFile);
+  document.getElementById("openCaseFile").addEventListener("click", () => {
+    if (!refuseWhileRunning()) els.caseFileInput.click();
+  });
+  els.caseFileInput.addEventListener("change", () => {
+    const file = els.caseFileInput.files?.[0];
+    els.caseFileInput.value = "";
+    if (file) openCaseFile(file);
+  });
+
+  Workspace.onChange(scheduleCaseSave);
+  Workspace.reportExtras(() => caseReportSections(state.case.notes,
+    state.entityLog ? state.entityLog.snapshot(500) : null));
+
+  // The debounce can leave the last second of a run unsaved; a page being
+  // hidden or closed is the last chance to write it.
+  const flush = () => { if (caseSaveTimer) saveCaseNow(); };
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(); });
+  window.addEventListener("pagehide", flush);
 }
 
 /* ---------------- Settings / AI mode ---------------- */

@@ -169,6 +169,60 @@ a { color: var(--accent); text-decoration: none; }
   color: var(--accent-strong);
 }
 
+/* ---------- Case notes and save state (beside New case) ---------- */
+
+.case-save {
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.case-save[data-state="saved"] { color: var(--accent); }
+.case-save[data-state="off"], .case-save[data-state="error"] { color: #f5a524; }
+.case-btn { white-space: nowrap; padding: 5px 8px; position: relative; }
+.case-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent-strong); }
+/* A dot on Notes says there is something in them without opening the panel. */
+.case-btn.has-notes::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.case-notes {
+  padding: 8px 18px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--bg-card);
+}
+.case-notes[hidden] { display: none; }
+.case-notes-label {
+  display: block;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-dim);
+  margin-bottom: 6px;
+}
+.case-notes textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 84px;
+  max-height: 32vh;
+  resize: vertical;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.case-notes textarea:focus { outline: none; border-color: var(--accent); }
+
 .chat-messages {
   flex: 1;
   overflow-y: auto;
@@ -274,6 +328,42 @@ a { color: var(--accent); text-decoration: none; }
   color: var(--accent-strong);
   margin-bottom: 8px;
 }
+/* Run progress: phase, then step / elapsed / cost / time left, then a bar. */
+/* Stays in view while the trace grows beneath it. */
+.msg-trace .trace-status {
+  position: sticky;
+  top: -10px;
+  z-index: 2;
+  margin: -10px -14px 8px;
+  padding: 10px 14px 8px;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border-soft);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.progress-line { overflow-wrap: anywhere; }
+.progress-meta {
+  margin-top: 2px;
+  font-weight: 400;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+.progress-bar {
+  margin-top: 6px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--border-soft);
+  overflow: hidden;
+}
+.progress-bar span {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 0.6s ease;
+}
+.progress-stopped .progress-bar span { background: var(--text-faint); }
+.progress-error .progress-bar span { background: var(--danger); }
+.progress-interrupted .progress-bar span { background: #f5a524; }
 .trace-step { margin-bottom: 7px; font-size: calc(var(--chat-fs, 14px) - 1.5px); }
 .trace-tool code {
   font-size: 11px;
@@ -374,6 +464,29 @@ a { color: var(--accent); text-decoration: none; }
 .board-value { color: var(--text); display: block; }
 .board-src { color: var(--text-faint); font-size: 10.5px; }
 .board-note { font-size: 11px; color: var(--text-faint); margin: 8px 0 0; line-height: 1.5; }
+.board-legend {
+  display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: center;
+  font-size: 10.5px; color: var(--text-faint); margin-top: 4px;
+}
+.board-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.board-conns { margin-top: 10px; }
+.board-conns h4 {
+  margin: 0 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em;
+  font-weight: 600; color: var(--text-dim);
+}
+.board-conns h4 span { color: var(--text-faint); font-weight: 400; text-transform: none; letter-spacing: 0; }
+.board-conns ul { list-style: none; margin: 0; padding: 0; }
+.board-conns li { font-size: 11.5px; line-height: 1.4; margin-bottom: 6px; overflow-wrap: anywhere; }
+.conn-strength {
+  display: inline-block; font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.05em;
+  padding: 0 5px; border-radius: 3px; margin-right: 4px; border: 1px solid currentColor;
+}
+.conn-confirmed { color: #4ade80; }
+.conn-strong { color: #4fd1c5; }
+.conn-possible { color: #f5a524; }
+.conn-weak { color: #94a3b8; }
+.board-conns .board-value { display: inline; }
+.board-conns .board-src { display: block; }
 
 .trace-usage {
   font-size: 11.5px;
@@ -587,6 +700,15 @@ a { color: var(--accent); text-decoration: none; }
   background: var(--bg-card);
   opacity: 0.7;
 }
+.manual-answer { margin-top: 8px; font-size: 12.5px; color: var(--text-dim); }
+.manual-answer-text {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  max-height: 12em;
+  overflow-y: auto;
+}
 .manual-head { font-size: 12px; font-weight: 600; color: var(--accent-strong); margin-bottom: 6px; }
 .manual-tool { font-size: 14px; font-weight: 600; margin-bottom: 2px; }
 .manual-why { font-size: 12.5px; color: var(--text-dim); margin-bottom: 8px; line-height: 1.45; }
@@ -746,6 +868,18 @@ a { color: var(--accent); text-decoration: none; }
 @media (hover: hover) {
   .chat-input-row button:hover { background: var(--accent-strong); }
 }
+/* Replaces Send while an investigation runs. */
+.chat-input-row button.stop-btn {
+  background: transparent;
+  color: var(--danger);
+  border: 1px solid var(--danger);
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .chat-input-row button.stop-btn:hover { background: rgba(239, 107, 107, 0.12); }
+}
+.chat-input-row button.stop-btn:disabled { opacity: 0.6; cursor: default; }
+.chat-input-row button[hidden] { display: none; }
 
 /* ---------- Directory panel ---------- */
 

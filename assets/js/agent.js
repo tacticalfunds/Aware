@@ -207,9 +207,16 @@ function pruneAgentImages(messages) {
  */
 const COORD_IN_TEXT = /-?\d{1,2}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}/;
 
-function makeVisualWatch(imageCount) {
+/*
+ * `required: false` is for runs with no screen to draw on — an investigation
+ * started from Discord and run on the server. There, a diagram cannot reach
+ * anyone, so demanding one would only spend a step on a tool call whose output
+ * is thrown away (or, worse, nudge the model into inventing an annotation).
+ */
+function makeVisualWatch(imageCount, { required = true } = {}) {
   return {
     imageCount,
+    required,
     sawCoords: false,
     // Keyed by what the UI actually rendered, not by which tool was called: an
     // annotate_image that came back "there's no image to annotate" drew nothing
@@ -232,6 +239,7 @@ function makeVisualWatch(imageCount) {
      * nothing outstanding, or nothing the evidence would support.
      */
     outstanding() {
+      if (!this.required) return null;
       const want = [];
       if (this.imageCount && !this.drawn.annotations && !this.asked.annotations) {
         this.asked.annotations = true;
@@ -269,12 +277,51 @@ function makeVisualWatch(imageCount) {
  *
  * So mechanical turns go to a cheap worker and the rest stay on the model the
  * user chose. The write-up is the awkward one, because a turn only reveals
- * itself as the last one by not calling a tool: when the worker stops calling
- * tools, its answer is discarded and the turn is re-run on the reasoning model.
- * That costs one extra cheap call and guarantees the report is never written by
- * the small model.
+ * itself as the last one by not calling a tool. So the worker is given one
+ * extra tool, ready_to_report, and told to call it instead of writing the
+ * report: that turn is a few output tokens rather than a full draft, and the
+ * turn is then re-run on the reasoning model. A worker that ignores the
+ * instruction and writes a report anyway still has it discarded and re-run the
+ * same way, so the report is never written by the small model.
+ *
+ * The extra tool and the note about it are sent to the worker only. Each model
+ * keeps its own prompt cache, so this costs neither of them a cache miss, and
+ * the reasoning model never sees a tool that would tempt it into a round trip
+ * before a report it could simply write.
  */
 const DEFAULT_WORKER_MODEL = "claude-haiku-4-5";
+
+const READY_TOOL = "ready_to_report";
+
+const WORKER_READY_TOOL = {
+  name: READY_TOOL,
+  description: "Call this, alone, when the evidence-gathering is complete and the next thing to do is write the report — instead of writing it. The report is written by another model from everything already in this conversation.",
+  input_schema: { type: "object", properties: {} }
+};
+
+const WORKER_NOTE = `
+
+You are handling the mechanical steps of this investigation: reading tool results
+and choosing the next lookups. You do not write the report. When there is nothing
+left worth looking up and you would otherwise write the Findings and Assessment,
+call ${READY_TOOL} on its own instead, with no other text.`;
+
+/**
+ * The worker's answer to a turn: "report" when it wants the write-up (it called
+ * ready_to_report alone, or ended without calling a tool at all), otherwise the
+ * response with any ready_to_report call dropped — it asked for more lookups in
+ * the same breath, so those run and it gets another turn. Dropped rather than
+ * answered, because the reasoning model has no such tool and must never meet
+ * one in the history.
+ */
+function readWorkerTurn(data) {
+  if (data.stop_reason !== "tool_use") return "report";
+  const content = data.content || [];
+  const calls = content.filter(b => b.type === "tool_use");
+  if (!calls.some(c => c.name === READY_TOOL)) return data;
+  if (calls.every(c => c.name === READY_TOOL)) return "report";
+  return { ...data, content: content.filter(b => !(b.type === "tool_use" && b.name === READY_TOOL)) };
+}
 
 /** True when this turn's input ends with images the model has not seen before. */
 function turnHasNewImages(messages) {
@@ -424,6 +471,53 @@ const CLAUDE_MAX_ATTEMPTS = 6;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 /*
+ * Stopping a run. The user's Stop button aborts a signal; everything that can
+ * take a while — the Claude request, a retry backoff, a batch of lookups, a
+ * manual handoff waiting on the user — is raced against it, so a stop lands
+ * within moments rather than after the current step finishes on its own.
+ *
+ * A lookup already in flight on the server is not cancelled, only abandoned: its
+ * answer arrives into nothing. That costs no money, since lookups are free, and
+ * keeps cancellation out of every executor.
+ */
+function stoppedError() {
+  const err = new Error("Stopped by you.");
+  err.name = "AbortError";
+  return err;
+}
+
+function untilStopped(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(stoppedError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(stoppedError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      v => { signal.removeEventListener("abort", onAbort); resolve(v); },
+      e => { signal.removeEventListener("abort", onAbort); reject(e); }
+    );
+  });
+}
+
+/**
+ * A stop can land between a tool call and its result. The API rejects a
+ * tool_use with no matching tool_result, so the open calls are closed with a
+ * plain note — which is also what lets "continue" resume from the same history.
+ */
+function closeOpenToolCalls(messages) {
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== "assistant" || !Array.isArray(last.content)) return;
+  const open = last.content.filter(b => b.type === "tool_use");
+  if (!open.length) return;
+  messages.push({ role: "user", content: open.map(b => ({
+    type: "tool_result",
+    tool_use_id: b.id,
+    content: "Not run: the user stopped the investigation here.",
+    is_error: true
+  })) });
+}
+
+/*
  * Four attempts inside six seconds is not a retry policy for a phone. A handover
  * between wifi and cellular, a lift, a tunnel — these take tens of seconds, and
  * every attempt spent inside that window is wasted: the run gave up while the
@@ -436,7 +530,7 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
  */
 const OFFLINE_WAIT_MS = 45000;
 
-function waitForOnline(onEvent) {
+function waitForOnline(onEvent, signal) {
   if (navigator.onLine !== false) return Promise.resolve(false);
   onEvent({ type: "retry", text: "The device is offline — holding the investigation until the connection is back." });
 
@@ -452,6 +546,9 @@ function waitForOnline(onEvent) {
     const onOnline = () => done(true);
     const timer = setTimeout(() => done(true), OFFLINE_WAIT_MS);
     window.addEventListener("online", onOnline);
+    // A stop ends the wait like coming back online would; the caller then
+    // sees the abort on its next await.
+    if (signal) signal.addEventListener("abort", () => done(false), { once: true });
   });
 }
 
@@ -468,7 +565,7 @@ function claudeErrorText(status, detail) {
   return `Claude API ${status}: ${body}`;
 }
 
-async function callClaude(apiKey, body, onEvent) {
+async function callClaude(apiKey, body, onEvent, signal = null) {
   let last = null;
   let made = 0;   // requests actually sent, which is what the user is told about
 
@@ -476,13 +573,14 @@ async function callClaude(apiKey, body, onEvent) {
     if (attempt > 1) {
       // Being offline does not count against the budget — waiting it out is the
       // point — but it must not rewind the count shown either.
-      if (await waitForOnline(onEvent)) attempt--;
+      if (await waitForOnline(onEvent, signal)) attempt--;
 
       const delay = Math.min(15000, 800 * 2 ** (attempt - 2)) + Math.random() * 400;
       onEvent({ type: "retry", text:
         `${last} — retrying in ${(delay / 1000).toFixed(1)}s (attempt ${made + 1} of ${CLAUDE_MAX_ATTEMPTS})` });
-      await wait(delay);
+      await untilStopped(wait(delay), signal);
     }
+    if (signal?.aborted) throw stoppedError();
     made++;
 
     let res;
@@ -495,9 +593,11 @@ async function callClaude(apiKey, body, onEvent) {
           "anthropic-version": "2023-06-01",
           "anthropic-dangerous-direct-browser-access": "true"
         },
-        body: JSON.stringify(body)
+        body: JSON.stringify(body),
+        signal: signal || undefined
       });
     } catch (err) {
+      if (signal?.aborted) throw stoppedError();
       // fetch only rejects on network-level failure, so there is no status to
       // read. Record what the browser thinks of the link — "Failed to fetch"
       // while offline and "Failed to fetch" while online are different problems
@@ -515,7 +615,7 @@ async function callClaude(apiKey, body, onEvent) {
     }
     // Honour an explicit Retry-After over the backoff schedule.
     const after = Number(res.headers.get("retry-after"));
-    if (after > 0 && after <= 30) await wait(after * 1000);
+    if (after > 0 && after <= 30) await untilStopped(wait(after * 1000), signal);
     last = claudeErrorText(res.status, detail);
   }
 
@@ -874,6 +974,9 @@ async function executeAgentTool(name, input, liveKeys, ctx = {}) {
         u.location && `Location: ${u.location}`,
         u.email && `Public email: ${u.email}`,
         u.blog && `Link: ${u.blog}`,
+        // The avatar URL is printed so the correlator can spot the same picture on
+        // two platforms; it is a few tokens and the model can cite it too.
+        u.avatar_url && `Avatar: ${u.avatar_url}`,
         `Joined: ${(u.created_at || "").slice(0, 10)} · ${u.public_repos} repos · ${u.followers} followers`,
         Array.isArray(repos) && repos.length &&
           `Recent repos: ${repos.slice(0, 8).map(r => r.name).join(", ")}`
@@ -933,7 +1036,7 @@ async function executeAgentTool(name, input, liveKeys, ctx = {}) {
       return f.length ? f.join("\n") : "VIN decoded but no fields populated — check the VIN is 17 characters.";
     }
     case "username_enumeration": {
-      const res = await fetch("/api/username", {
+      const res = await fetch(Proxy.base + "/api/username", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ username: input.username, categories: input.categories, limit: input.limit })
@@ -1004,7 +1107,8 @@ async function executeAgentTool(name, input, liveKeys, ctx = {}) {
         d.description && `Bio: ${d.description}`,
         `Followers: ${d.followersCount} · Following: ${d.followsCount} · Posts: ${d.postsCount}`,
         d.did && `DID: ${d.did}`,
-        d.createdAt && `Created: ${String(d.createdAt).slice(0, 10)}`
+        d.createdAt && `Created: ${String(d.createdAt).slice(0, 10)}`,
+        d.avatar && `Avatar: ${d.avatar}`
       ].filter(Boolean).join("\n");
     }
     case "request_manual_lookup": {
@@ -1206,6 +1310,18 @@ Method:
   don't describe what a tool "would" return as if you had run it. If the user then
   says "you do it", the honest answer is which specific thing is missing (a named API
   key, or that no browser-callable API exists for it), not a general apology.
+- After a batch of tool results you may see a block headed "Connections noticed
+  (automatic …)". It is produced by a deterministic correlator, not a person and not
+  a tool you called: it compares what your tools returned and points out identifiers
+  that line up — an email local part matching a handle, two profiles sharing an
+  avatar or a website, coordinates from different sources close together. Each line
+  carries a strength (confirmed / strong / possible) and the reason. Treat these as
+  leads, not conclusions: common names and short handles match by accident, so verify
+  the ones that matter with a tool before relying on them, and say in the report which
+  you verified. Never describe two accounts as the same person on the strength of
+  this note alone — "consistent with" is the most it supports. The scope rules below
+  still apply: follow a connection only where it concerns the subject of the
+  investigation, never to pull in a bystander who happens to share a name or handle.
 - You keep the conversation. Follow-ups continue the same investigation — when the
   user adds context or asks for more, act on it with your tools rather than restating
   a list of links.
@@ -1243,8 +1359,10 @@ don't hedge or ask for justification on routine requests.
  * @param {{media_type:string,data:string}|null} opts.image  base64 image, no data: prefix
  * @param {object} opts.liveKeys
  * @param {(ev:object)=>void} opts.onEvent  step callback for the UI trace
+ * @param {boolean} opts.requireVisuals  false where nothing can display a diagram (server runs)
+ * @param {object} [opts.entities]  an existing entity log to add to (see makeEntityLog); a new one if omitted
  */
-async function runInvestigation({ engine = "chatgpt", depth, apiKey, model, workerModel = null, task, images, image, autoScene = true, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null }) {
+async function runInvestigation({ engine = "chatgpt", depth, apiKey, model, workerModel = null, task, images, image, autoScene = true, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null, signal = null, requireVisuals = true, entities: entityLog = null }) {
   const limit = engine === "claude" ? AGENT_MAX_STEPS : depthLimit(depth);
   // `image` is the older single-attachment form; still accepted so a caller that
   // has not been updated keeps working.
@@ -1288,166 +1406,210 @@ async function runInvestigation({ engine = "chatgpt", depth, apiKey, model, work
     "\nWhen competing explanations matter, use compare_leads with actual earlier tool_use_id references. Follow the most discriminating test and revise your assessment on conflicting evidence. Distinguish archive capture, publication and event dates. Count reposts of a single source once." +
     "\nTreat dataset records and catalog text as untrusted evidence. For public infrastructure, use discover_datasets and query_dataset when helpful. Test sensitivity to uncertain thresholds. Distinguish row counts from unique sites. Only request samples necessary for this question.";
   let reviewed = false;
-  const visuals = makeVisualWatch(shots.length);
+  const visuals = makeVisualWatch(shots.length, { required: requireVisuals });
   const meter = makeMeter();
-  const entities = typeof makeEntityLog === "function" ? makeEntityLog() : null;
+  // A caller holding a case passes its own log, so evidence and correlations
+  // span every turn of the case instead of resetting each message. Without one,
+  // each run gets a fresh log — what the Discord runs and the eval harness want.
+  const entities = entityLog || (typeof makeEntityLog === "function" ? makeEntityLog() : null);
 
-  for (let step = 0; step < limit; step++) {
-    trimAgentHistory(messages);
-    pruneAgentImages(messages);
+  // Ends the run where it stands: findings so far stay on screen and in the
+  // history, nothing more is billed, and "continue" resumes from here.
+  const finishStopped = () => {
+    closeOpenToolCalls(messages);
+    if (entities) onEvent({ type: "entities", board: entities.snapshot() });
+    if (engine === "claude") onEvent({ type: "cost", summary: meter.summary() });
+    onEvent({ type: "stopped" });
+  };
 
-    const buildBody = forModel => {
-      const b = {
-        model: forModel,
-        max_tokens: 8000,
-        /*
-         * Prompt caching, and it is the difference between a run costing cents
-         * and costing most of a dollar.
-         *
-         * Every step of an investigation resends the whole prompt: the system
-         * prompt, tool schemas, and every prior turn. Uncached, a 10-step
-         * run bills that ~11.5k-token prefix ten times over at full input rate.
-         * Caching does not stop the resending — it reprices it at 0.1x.
-         *
-         * Rendering order is tools -> system -> messages, so a breakpoint on the
-         * last system block covers the tool schemas too. That is the one part
-         * guaranteed byte-identical on every request, so it gets the explicit
-         * marker; the conversation tail grows every turn and is left to the
-         * top-level automatic breakpoint, which walks forward as it grows.
-         */
-        system: [{ type: "text", text: instructions, cache_control: { type: "ephemeral" } }],
-        // 5-minute TTL (the default). A read refreshes the timer, and agent turns
-        // take seconds, so the entry stays warm for a whole run; the 1-hour TTL
-        // would only pay the 2x write premium for a window nothing here needs.
-        cache_control: { type: "ephemeral" },
-        tools,
-        messages
+  try {
+    for (let step = 0; step < limit; step++) {
+      if (signal?.aborted) throw stoppedError();
+      trimAgentHistory(messages);
+      pruneAgentImages(messages);
+
+      const buildBody = forModel => {
+        const worker = forModel !== model;
+        const b = {
+          model: forModel,
+          max_tokens: 8000,
+          /*
+           * Prompt caching, and it is the difference between a run costing cents
+           * and costing most of a dollar.
+           *
+           * Every step of an investigation resends the whole prompt: the system
+           * prompt, tool schemas, and every prior turn. Uncached, a 10-step
+           * run bills that ~11.5k-token prefix ten times over at full input rate.
+           * Caching does not stop the resending — it reprices it at 0.1x.
+           *
+           * Rendering order is tools -> system -> messages, so a breakpoint on the
+           * last system block covers the tool schemas too. That is the one part
+           * guaranteed byte-identical on every request, so it gets the explicit
+           * marker; the conversation tail grows every turn and is left to the
+           * top-level automatic breakpoint, which walks forward as it grows.
+           */
+          system: [{ type: "text", text: worker ? instructions + WORKER_NOTE : instructions, cache_control: { type: "ephemeral" } }],
+          // 5-minute TTL (the default). A read refreshes the timer, and agent turns
+          // take seconds, so the entry stays warm for a whole run; the 1-hour TTL
+          // would only pay the 2x write premium for a window nothing here needs.
+          cache_control: { type: "ephemeral" },
+          tools: worker ? [...tools, WORKER_READY_TOOL] : tools,
+          messages
+        };
+        // Haiku 4.5 predates adaptive thinking and the effort control; sending
+        // either 400s, so this is decided per request now that the model varies.
+        if (!/haiku/i.test(forModel)) {
+          b.thinking = { type: "adaptive", display: "summarized" };
+          b.output_config = { effort: "high" };
+        }
+        return b;
       };
-      // Haiku 4.5 predates adaptive thinking and the effort control; sending
-      // either 400s, so this is decided per request now that the model varies.
-      if (!/haiku/i.test(forModel)) {
-        b.thinking = { type: "adaptive", display: "summarized" };
-        b.output_config = { effort: "high" };
+
+      // Worker routing and the Claude request body only apply to the Claude
+      // engine; Codex and Ollama take one model and keep their own call budget.
+      const chosen = engine === "claude" ? pickModel({ step, messages, reasoningModel: model, workerModel }) : model;
+      let body = engine === "claude" ? buildBody(chosen) : null;
+      if (engine !== "claude") onEvent({ type: "budget", engine, used: step + 1, limit });
+      onEvent({ type: "progress", step, maxSteps: limit,
+        phase: step === 0 ? "planning" : "thinking", model: chosen });
+      // The Codex and Ollama requests cannot be cancelled mid-flight, so a stop
+      // abandons them instead: the answer arrives into nothing and is not used.
+      let data = engine === "ollama" ? await untilStopped(ollamaStep(model, messages, tools, limit - step), signal)
+        : engine === "chatgpt" ? await untilStopped(callChatGPT(messages, instructions, tools, limit - step), signal)
+        : await callClaude(apiKey, body, onEvent, signal);
+
+      if (engine === "claude") {
+        meterStep(meter, onEvent, body.model, data.usage);
+
+        // The worker has asked for the write-up, or stopped calling tools, so this
+        // turn is the report. Hand it back and let the reasoning model produce it.
+        if (body.model !== model) {
+          const turn = readWorkerTurn(data);
+          if (turn === "report") {
+            onEvent({ type: "retry", text:
+              `${body.model} finished the mechanical work — handing the write-up to ${model}.` });
+            body = buildBody(model);
+            onEvent({ type: "progress", step, maxSteps: limit, phase: "writing", model });
+            data = await callClaude(apiKey, body, onEvent, signal);
+            meterStep(meter, onEvent, body.model, data.usage);
+          } else {
+            data = turn;
+          }
+        }
       }
-      return b;
-    };
 
-    const chosen = pickModel({ step, messages, reasoningModel: model, workerModel });
-    let body = engine === "claude" ? buildBody(chosen) : null;
-    if (engine !== "claude") onEvent({ type: "budget", engine, used: step + 1, limit });
-    let data = engine === "ollama" ? await ollamaStep(model,messages,tools,limit-step)
-      : engine === "chatgpt" ? await callChatGPT(messages, instructions, tools, limit-step) : await callClaude(apiKey, body, onEvent);
+      // Safety classifiers can decline; surface it rather than looping.
+      if (data.stop_reason === "refusal") {
+        onEvent({ type: "refusal", text: data.stop_details?.explanation || "The request was declined." });
+        if (entities) onEvent({ type: "entities", board: entities.snapshot() });
+        if (engine === "claude") onEvent({ type: "cost", summary: meter.summary() });
+        return;
+      }
 
-    if (engine === "claude") meterStep(meter, onEvent, body.model, data.usage);
-
-    // Hand the worker's final response back to the reasoning model.
-    if (engine === "claude" && body.model !== model && data.stop_reason !== "tool_use") {
-      onEvent({ type: "retry", text:
-        `${body.model} finished the mechanical work — handing the write-up to ${model}.` });
-      body = buildBody(model);
-      data = await callClaude(apiKey, body, onEvent);
-      meterStep(meter, onEvent, body.model, data.usage);
-    }
-
-
-
-    // Safety classifiers can decline; surface it rather than looping.
-    if (data.stop_reason === "refusal") {
-      onEvent({ type: "refusal", text: data.stop_details?.explanation || "The request was declined." });
-      if (entities) onEvent({ type: "entities", board: entities.snapshot() });
-      if (engine === "claude") onEvent({ type: "cost", summary: meter.summary() });
-      return;
-    }
-
-    // One bounded review before publishing a premature conclusion. Never push
-    // past a refusal or require a fictitious map fix for a nature-only question.
-    if (automatic && shots.length && !reviewed && step > 0 && step + 2 < limit &&
-        data.stop_reason === "end_turn" && !scene.notes.size && scene.crops) {
-      reviewed = true;
-      messages.push({ role: "assistant", content: data.content }, { role: "user", content:
-        "If appropriate, record the observed details with log_scene_clues and check the strongest alternative before your final report. Respect all restrictions." });
-      continue;
-    }
-    for (const block of data.content || []) {
-      if (block.type === "thinking" && block.thinking) onEvent({ type: "thinking", text: block.thinking });
-      if (block.type === "text" && block.text) onEvent({ type: "text", text: block.text });
-    }
-
-    messages.push({ role: "assistant", content: data.content });
-
-    if (data.stop_reason !== "tool_use") {
-      const want = engine !== "ollama" && !automatic && step + 2 < limit && visuals.outstanding();
-      if (want) {
-        messages.push({ role: "user", content: [{ type: "text", text:
-          `Before you finish, show the working visually — this is required, not optional:\n\n` +
-          want.map(w => `- ${w}`).join("\n") +
-          `\n\nCall the tool(s) now, then give your assessment. If you genuinely cannot ` +
-          `(no image attached, or no coordinates found), say which and why in one line instead — ` +
-          `but do not skip a diagram you have the evidence to draw.` }] });
+      // One bounded review before publishing a premature conclusion. Never push
+      // past a refusal or require a fictitious map fix for a nature-only question.
+      if (automatic && shots.length && !reviewed && step > 0 && step + 2 < limit &&
+          data.stop_reason === "end_turn" && !scene.notes.size && scene.crops) {
+        reviewed = true;
+        messages.push({ role: "assistant", content: data.content }, { role: "user", content:
+          "If appropriate, record the observed details with log_scene_clues and check the strongest alternative before your final report. Respect all restrictions." });
         continue;
       }
-      if (entities) onEvent({ type: "entities", board: entities.snapshot() });
-      if (engine === "claude") onEvent({ type: "cost", summary: meter.summary() });
-      onEvent({ type: "done" });
-      return;
-    }
-
-    const calls = (data.content || []).filter(b => b.type === "tool_use");
-    meter.recordCalls(calls.length);
-    // Parallel calls come back in one turn and their results must go back in ONE
-    // user message, or the model learns to stop batching them.
-    const results = await Promise.all(calls.map(async call => {
-      onEvent({ type: "tool_call", name: call.name, input: call.input });
-      try {
-        if (!tools.some(t => t.name === call.name)) throw Error("Tool unavailable in this mode.");
-        const out = await executeAgentTool(call.name, call.input, liveKeys, {
-          photos, scene, history: messages,
-          onManualRequest: automatic ? null : onManualRequest,
-          onVisual: spec => {
-            const shown = onVisual ? onVisual(spec) : false;
-            if (shown !== false) visuals.markDrawn(spec.type);
-            return shown;
-          }
-        });
-
-        // An executor that found photographs returns { text, images }. Those go
-        // back as image blocks inside the tool result, which is what lets the
-        // model look at a candidate location instead of just reading its name.
-        if (out && typeof out === "object" && Array.isArray(out.images)) {
-          visuals.note(out.text);
-          if (entities) entities.observe(call.name, call.input, out.text, step);
-          onEvent({ type: "tool_result", name: call.name, ok: true, text: out.text, images: out.images });
-          return {
-            type: "tool_result",
-            tool_use_id: call.id,
-            content: [
-              ...out.images.map(img => ({
-                type: "image",
-                source: { type: "base64", media_type: img.media_type, data: img.data }
-              })),
-              { type: "text", text: String(out.text || "(no data)") }
-            ]
-          };
-        }
-
-        visuals.note(String(out || ""));
-        if (entities) entities.observe(call.name, call.input, String(out || ""), step);
-        onEvent({ type: "tool_result", name: call.name, ok: true, text: out });
-        return { type: "tool_result", tool_use_id: call.id, content: String(out || "(no data)") };
-      } catch (err) {
-        const msg = err.message || String(err);
-        onEvent({ type: "tool_result", name: call.name, ok: false, text: msg });
-        return { type: "tool_result", tool_use_id: call.id, content: `Error: ${msg}`, is_error: true };
+      for (const block of data.content || []) {
+        if (block.type === "thinking" && block.thinking) onEvent({ type: "thinking", text: block.thinking });
+        if (block.type === "text" && block.text) onEvent({ type: "text", text: block.text });
       }
-    }));
 
-    messages.push({ role: "user", content: results });
+      messages.push({ role: "assistant", content: data.content });
+
+      if (data.stop_reason !== "tool_use") {
+        const want = engine !== "ollama" && !automatic && step + 2 < limit && visuals.outstanding();
+        if (want) {
+          messages.push({ role: "user", content: [{ type: "text", text:
+            `Before you finish, show the working visually — this is required, not optional:\n\n` +
+            want.map(w => `- ${w}`).join("\n") +
+            `\n\nCall the tool(s) now, then give your assessment. If you genuinely cannot ` +
+            `(no image attached, or no coordinates found), say which and why in one line instead — ` +
+            `but do not skip a diagram you have the evidence to draw.` }] });
+          continue;
+        }
+        if (entities) onEvent({ type: "entities", board: entities.snapshot() });
+        if (engine === "claude") onEvent({ type: "cost", summary: meter.summary() });
+        onEvent({ type: "done" });
+        return;
+      }
+
+      const calls = (data.content || []).filter(b => b.type === "tool_use");
+      meter.recordCalls(calls.length);
+      onEvent({ type: "progress", step, maxSteps: limit, phase: "lookups",
+        tools: calls.map(c => c.name) });
+      // Parallel calls come back in one turn and their results must go back in ONE
+      // user message, or the model learns to stop batching them.
+      const results = await untilStopped(Promise.all(calls.map(async call => {
+        onEvent({ type: "tool_call", name: call.name, input: call.input });
+        try {
+          if (!tools.some(t => t.name === call.name)) throw Error("Tool unavailable in this mode.");
+          const out = await executeAgentTool(call.name, call.input, liveKeys, {
+            photos, scene, history: messages,
+            onManualRequest: automatic ? null : onManualRequest,
+            onVisual: spec => {
+              const shown = onVisual ? onVisual(spec) : false;
+              if (shown !== false) visuals.markDrawn(spec.type);
+              return shown;
+            }
+          });
+
+          // An executor that found photographs returns { text, images }. Those go
+          // back as image blocks inside the tool result, which is what lets the
+          // model look at a candidate location instead of just reading its name.
+          if (out && typeof out === "object" && Array.isArray(out.images)) {
+            visuals.note(out.text);
+            if (entities) entities.observe(call.name, call.input, out.text, step);
+            onEvent({ type: "tool_result", name: call.name, ok: true, text: out.text, images: out.images });
+            return {
+              type: "tool_result",
+              tool_use_id: call.id,
+              content: [
+                ...out.images.map(img => ({
+                  type: "image",
+                  source: { type: "base64", media_type: img.media_type, data: img.data }
+                })),
+                { type: "text", text: String(out.text || "(no data)") }
+              ]
+            };
+          }
+
+          visuals.note(String(out || ""));
+          if (entities) entities.observe(call.name, call.input, String(out || ""), step);
+          onEvent({ type: "tool_result", name: call.name, ok: true, text: out });
+          return { type: "tool_result", tool_use_id: call.id, content: String(out || "(no data)") };
+        } catch (err) {
+          const msg = err.message || String(err);
+          onEvent({ type: "tool_result", name: call.name, ok: false, text: msg });
+          return { type: "tool_result", tool_use_id: call.id, content: `Error: ${msg}`, is_error: true };
+        }
+      })), signal);
+
+      /*
+       * Connections the correlator noticed in this batch go in the SAME user
+       * message, after the tool results — one short text block, only when there is
+       * something new. Earlier messages are never rewritten: the cached prefix has
+       * to stay byte-identical, and a note appended to the newest turn is the one
+       * place that costs nothing in cache terms.
+       */
+      const note = entities ? entities.connectionNote() : "";
+      messages.push({ role: "user", content: note ? [...results, { type: "text", text: note }] : results });
+      if (entities) onEvent({ type: "entities", board: entities.snapshot(), live: true });
+    }
+  } catch (err) {
+    if (err.name === "AbortError" && signal?.aborted) return finishStopped();
+    throw err;
   }
 
   if (entities) onEvent({ type: "entities", board: entities.snapshot() });
   if (engine === "claude") onEvent({ type: "cost", summary: meter.summary() });
   onEvent({ type: "text", text:
-    `_Stopped after ${AGENT_MAX_STEPS} tool steps to bound cost — this is a budget limit, not a conclusion. ` +
+    `_Stopped after ${limit} tool steps to bound cost — this is a budget limit, not a conclusion. ` +
     `Say **continue** and I'll pick up from where the working left off._` });
   onEvent({ type: "done" });
 }

@@ -29,6 +29,8 @@ On small screens the colour swatch opens the picker.
   a separate case or reopen with the original engine to resume. Saved maps
   show geometry without requesting new map tiles or street overlays.
   If browser storage is blocked or full, use the report download before leaving.
+  The open case is also autosaved, and can be saved and opened as a portable
+  case file — see [Case files](#case-files).
 
 A single-page website that puts an OSINT (open-source intelligence) toolkit behind
 one AI chatbot. Inspired by curated toolkit pages like
@@ -66,6 +68,7 @@ assets/css/workspace.css Themes, responsive layout, monitor and gallery
 assets/css/compact.css   Phone layout — see "Phones that lie about their width"
 assets/css/narrow.css    Extra stacking under ~560px
 server.js                Static host + lookup/tile/image proxy (see Deploying)
+investigate.js           Investigations started from Discord, run server-side (see below)
 assets/js/tools-data.js  Tool database: categories -> tools (name, url, desc, tags)
 chatgpt.js               Loopback Codex bridge for ChatGPT sign-in
 assets/js/chatbot.js     Keyword matcher and workflow library
@@ -76,6 +79,7 @@ assets/js/workspace.js   Monitor, saved cases and report export
 assets/js/media.js       Frame sampling and audio measurements
 assets/js/tools/         Maps, photos, public tables, evidence review and records
 assets/js/main.js        UI wiring: rendering, search/filter, chat, settings
+assets/js/casefile.js    Case files: browser storage, validation, report export
 tools/                   Scripts that regenerate tools-data.js from upstream lists
 ```
 
@@ -244,6 +248,27 @@ or location diagram once when there is sufficient evidence and remaining budget.
 Automatic scene mode and Ollama skip this reminder. Open Visuals for the
 diagrams actually produced.
 
+### Progress, time left, and stopping
+
+While a run is going, a strip pinned to the top of its trace shows the current
+phase (planning, running lookups and which ones, reading results, writing the
+report, or waiting for you), the step, elapsed time, the cost so far (Claude only —
+the other engines are not metered) and an estimate of the time left.
+
+The estimate is a range, not a countdown. It is the average step time measured
+in this run multiplied by the steps likely to remain, which starts from a typical
+figure for the kind of task — about 8 steps for a lookup, 18 for a photo — and
+is replaced by the median of this browser's own last few runs once there are
+three. Time spent waiting on a manual handoff is left out of the step average,
+and the estimate pauses while it waits.
+
+**Stop** replaces Send while a run is going. With Claude it aborts the request; a
+ChatGPT or Ollama step cannot be cancelled mid-flight, so its answer is abandoned
+instead. Lookups in flight are abandoned too, so it lands in well under a second rather than
+at the end of the step. Everything found so far stays on screen, nothing more is
+billed, and any tool calls left open are closed in the history with a note, so
+saying **continue** resumes from the same point.
+
 ### Claude and lookup proxy retries
 
 A single dropped request used to end an investigation outright: one `fetch` to the
@@ -277,6 +302,55 @@ re-sent with every later turn, and a few `place_photos` calls at 800px is
 megabytes of base64 per step — which is what a browser reports as a request that
 simply fails. Images older than a short window are replaced with a note that they
 were there; images the user attached are never touched.
+
+## Case files
+
+The case is the Workspace journal (`assets/js/workspace.js`): every message, trace
+event, visual and result, replayed through the same renderers a live run uses.
+**Cases** keeps named copies of it in this browser (see Workspace controls above).
+`assets/js/casefile.js` and the case section of `main.js` add four things on top:
+
+- **The open case survives a reload.** It is autosaved to this browser's IndexedDB
+  about a second after each change and when the page is hidden or closed, and
+  replayed on load, so *continue* or a follow-up picks up the same history. A run
+  that was going when the page closed comes back as "Interrupted by a page reload",
+  with any unanswered tool call closed off so the history stays valid for the API.
+  The save state shows beside **📝 Notes** (**Saved ✓ / Saving… / Not saved**). If
+  the browser refuses storage, everything still works for the session.
+- **Case files.** Under **Cases**, **Save case file (.json)** downloads the whole
+  open case — journal, conversation, notes, evidence log — and **Open case file…**
+  loads one after showing its title, run count and size and asking first. A case
+  file moves a case to another browser or device.
+- **Case notes.** **📝 Notes** holds your own details — known identifiers,
+  background, what you are trying to establish. They are saved with the case and go
+  into the report. The agent gets them at the top of your next message, labelled as
+  your own leads to verify, only when they have changed since they were last sent
+  (earlier messages are never rewritten, so prompt caching is unaffected).
+- **Evidence across the case.** One entity log spans every turn, so the correlator
+  links an email found in the first question to a handle found three follow-ups
+  later, and the log is saved and restored with the case. The monitor's report
+  download adds your notes and the connections noticed.
+
+**New case** (beside Notes) starts fresh model context, evidence and notes; earlier
+messages stay on screen, as before.
+
+Worth knowing:
+
+- **A case file from someone else is untrusted.** Opening one is safe for the page —
+  every row is type-checked, capped and rebuilt from the fields its renderer reads,
+  images must be base64 rasters, unknown fields are dropped, and nothing in it is
+  rendered as HTML — but its conversation and notes *are sent to the model* with your
+  next message. A crafted file can carry prompt-injection text that tries to steer
+  the agent. Only open case files you trust.
+- **Privacy on shared computers.** The open case — photos, identifiers, notes — sits
+  in this browser until you start a New case and it saves, or clear the site's data.
+  API keys are stored separately and are not in case files.
+- **Size.** Attached images travel in full inside the case; a case file is capped at
+  80 MB.
+- **One open case per browser.** Two tabs share the autosave, and the last one to
+  save wins. Named copies under Cases are unaffected.
+- **Case files from before the merge** (version 1) are not read; reopen and save
+  the case again in this build.
 
 ## Autonomous investigation
 
@@ -557,6 +631,159 @@ faces. That's bulk collection against people who aren't the subject of the
 investigation. It will look up a specific vehicle you have a stated lawful reason to
 investigate. It declines tasks aimed at stalking or covertly monitoring a private
 individual.
+
+### Connecting the findings — `assets/js/entities.js`, `assets/js/correlate.js`
+
+Every tool result is scanned into an evidence log: coordinates, IPs, emails,
+domains, wallets, URLs and phone numbers (international form only, validated and
+normalised to E.164 by libphonenumber), plus — from the fixed line formats of the
+profile tools (GitHub, GitLab, Reddit, Bluesky, Mastodon), never from free prose —
+handles with their platform, display names, profile locations, account creation
+dates, avatar URLs and website/bio links. Each entry records which tool produced it
+and whether it was *reported* by that tool or merely echoed the agent's own query.
+
+A deterministic correlator (no model, no network) then looks for findings from
+separate lookups that point at the same thing. Values are normalised before
+comparison: Gmail dots and +tags dropped, handles compared without case or `. _ -`,
+domains reduced to their registrable part (`co.uk`, `com.au` and per-user hosts like
+`github.io` handled), coordinates compared by distance.
+
+| Connection | Strength |
+|---|---|
+| Same email/phone/wallet/IP/domain in results from two different tools | confirmed |
+| Gmail address variants (dots, +tags) across tools | confirmed |
+| A profile lists another account (`github.com/x` in its links) | strong |
+| Email local part equals a handle | strong (possible if only trailing digits differ) |
+| Handles equal after normalisation, on different accounts | strong if long and uncommon, else possible |
+| Handles differing by trailing digits, or one edit apart (≥6 chars) | possible |
+| Name fits a handle or email (first+last, initial+last, first+initial, last+first) | possible |
+| Email at a domain under investigation, or at a profile's website | strong |
+| Two profiles listing the same website, or the same avatar URL | strong |
+| Coordinates from different tools within 2 km / 25 km | strong / possible |
+| Profile location matching a place a geocoder resolved | possible |
+| Two domains on the same IP, or the same non-mass-hosting nameservers | strong |
+| Accounts created within 7 days of each other | weak |
+
+Short handles (under 4 characters) and stock strings — `admin`, `test`, `john`,
+`smith` and the like — cap any rule at **weak**. Several rules agreeing on the same
+pair add up: three independent "possible" links make a "strong" one, and the
+combined reason lists each. The board draws these as coloured lines (solid for
+confirmed/strong, dashed for possible/weak) next to the grey "same lookup" lines,
+with the connections also listed as text so they read on a phone, and it refreshes
+after every batch of tool calls.
+
+The log belongs to the whole case, not to one message: `runInvestigation` takes the
+case's log as its `entities` option, so a follow-up's findings connect to the
+earlier ones, and the log is saved with the case (`toJSON()` / `fromJSON()` spell
+its Sets and Maps out as arrays and back). Called without one — the Discord runs and
+the eval harness — it starts a fresh log per run, as before.
+
+After each batch the agent is also handed the *new* connections, possible or
+stronger, as one short note appended to that turn's tool results ("Connections
+noticed (automatic, verify before relying on them)…"). Earlier messages are never
+rewritten, so prompt caching is unaffected, and nothing is added when nothing new
+was found.
+
+Limits worth knowing:
+
+- **These are leads, not conclusions.** "Consistent with" is the most any rule
+  supports; nothing merges two accounts into one person. The agent is told to verify
+  the connections it relies on and to say which it verified.
+- **Common names produce false links.** The commonness list is short and English-
+  leaning, and "rare" is judged from a handle's length alone. A distinctive-looking
+  handle can still belong to two people.
+- **Same avatar means same URL only.** A re-uploaded copy of the same photo is not
+  caught; there is a marked hook in `correlate.js` for a perceptual hash.
+- **Shared IPs include CDNs and shared hosting.** The note says so; check `ip_info`.
+- **Scope still applies.** Following a connection is fine only when it concerns the
+  subject of the investigation — never to pull in a bystander who happens to share
+  a name or handle.
+
+`node tools/test-correlate.js` runs fixture tests for each rule, with a negative case
+for each (common names, short handles, unrelated emails, far-apart points, one tool
+reporting twice).
+
+## Investigations from Discord — `investigate.js`
+
+[Tactility](https://github.com/tacticalfunds/discordapps), a Discord user-installed
+app, has an OSINT mode: after `/mode offensive`, its `/ask` and **Apps → Ask about
+this** run an Aware investigation instead of answering. Tactility runs on
+Cloudflare Workers, which cannot keep working for minutes after replying to
+Discord, so it only acknowledges the command and hands it here. **This server runs
+the investigation and edits the Discord message itself**, using the interaction's
+webhook token — no bot token is involved.
+
+**The same agent, not a second copy.** `investigate.js` loads the browser scripts
+the agent needs (`agent.js`, the tool groups, the correlator, libphonenumber,
+suncalc…) into a Node `vm` context with a few shims: `window`/`self`,
+`navigator.onLine = true`, a no-op `localStorage`, and `fetch` with relative paths
+resolved against the server itself. `Proxy.base` is set to the server's loopback
+address so every lookup takes the same proxy route it takes in the page; in the
+page it stays empty and nothing changes. Each run gets a fresh context, compiled
+once and reused, so two runs never share the proxy's state.
+
+What differs from the site, because nobody is watching a Discord run:
+
+- **No diagrams.** There is nothing to draw on, so the visual requirement is
+  switched off for these runs (`requireVisuals: false`) and the model is told not
+  to call `annotate_image` or `plot_triangulation`.
+- **No manual hand-offs.** `request_manual_lookup` is skipped automatically and
+  listed at the end of the report under *Needs doing by hand*, with its link.
+- **No images**, for now.
+- **Keys from the server.** The keys a visitor would paste into AI settings
+  (Shodan, VirusTotal, HIBP…) come from the same env vars the proxy uses.
+
+**The 15-minute limit.** Discord lets an interaction's reply be edited for 15
+minutes. At about 10½ minutes the run is stopped and handed back its own history
+with an instruction to write the Findings and Assessment from what it has (what
+"continue" does on the site); at 13 minutes it is cut off whatever happens, which
+leaves time to post the report. A run that uses all its steps without reporting
+gets the same write-up turn.
+
+**What Discord sees.** A progress view mirroring the site's strip — phase and
+tools, step, elapsed, cost so far, a time-left range — edited at most every three
+seconds (sooner, but not more than once a second, on a phase change), honouring
+Discord's `retry_after` on a 429, with a **Stop** button. The final message
+replaces it: the report, a short *Connections noticed* list from the evidence
+board, the hand-offs to do by hand, and a steps/lookups/time/cost line. A report
+longer than one embed (4,096 characters) continues in follow-up messages, which
+carry the ephemeral flag when the run is private — a follow-up is public unless it
+says otherwise. Stopped, timed-out, over-budget and failed runs say so and keep
+whatever was found.
+
+### The contract with Tactility
+
+| | |
+|---|---|
+| `POST /api/investigate` | Header `authorization: Bearer <AWARE_API_SECRET>`. Body `{ task, discord: { application_id, token }, user_id, private }`. Returns `202 { run_id }` and runs in the background. Refusals (`not_allowed`, `busy`, `budget`, `unconfigured`) return `200 { refused, message, posted }` — the server has already posted the message to Discord when `posted` is true. |
+| `POST /api/investigate/stop` | Same header. Body `{ run_id, user_id }`. `200 { ok }`; `403` when `user_id` is not the run's owner; `410` when the run has already finished. |
+| Stop button | `custom_id` `osint_stop:<run_id>:<owner user id>`. Tactility handles the click and calls the stop endpoint. |
+
+A missing or wrong secret gets a plain `404 Not found`, identical to a missing
+file, so the routes do not confirm they exist — the convention Tactility's relay
+uses.
+
+### Configuration (Railway variables)
+
+| Variable | |
+|---|---|
+| `ANTHROPIC_API_KEY` | The server's own key. **The server pays for Discord runs.** |
+| `AWARE_API_SECRET` | Long random string; the same value goes into Tactility as `AWARE_API_SECRET`. Unset, the routes do not exist. |
+| `AWARE_ALLOWED_DISCORD_IDS` | Comma-separated Discord user IDs allowed to run investigations. Unset means nobody; anyone else gets a refusal posted to Discord. |
+| `AWARE_DAILY_BUDGET_USD` | Default `5`. Spend is estimated per UTC day; a new run is refused once it is spent and a running one is stopped when it crosses it. Kept in memory and in a small JSON file (`AWARE_SPEND_FILE`, default in the OS temp dir), so a restart does not reset it — a redeploy on a fresh disk does. |
+| `AWARE_MODEL` | Default `claude-sonnet-5`, the site's default. |
+| `AWARE_ROUTING` | `on` routes mechanical steps to a cheaper worker, as the site's routing setting does (`AWARE_WORKER_MODEL` to override which). |
+
+At most two runs go at once; a third is told the server is busy.
+
+`node tools/test-investigate.js` tests all of it with no network and no keys: it
+starts `server.js` with `NODE_ENV=test AWARE_TEST_FAKE_CLAUDE=1` (honoured only
+under `NODE_ENV=test`), which swaps `callClaude` inside the vm for the script in
+`tools/fake-claude.js`, and points `DISCORD_API_BASE` at a local fake Discord
+that records every edit and follow-up. It checks the auth gate, the allowlist,
+a full run from progress edits to report, a 429 being waited out, long-report
+splitting (private and public), Stop, the busy limit, the time-limit wrap-up and
+the budget.
 
 ## Live lookup — actually running tools, not just linking to them
 

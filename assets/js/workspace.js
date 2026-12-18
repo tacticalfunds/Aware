@@ -56,7 +56,10 @@ const Workspace = (() => {
   const labels = {user:"Question",bot:"Response",start:"Investigation started",finish:"Complete",review:"Second opinion",
     error:"Error",refusal:"Declined",retry:"Retry",manual:"Manual check",budget:"ChatGPT",
     tool_call:"Request",tool_result:"Result",text:"Update",usage:"Claude",entities:"Evidence graph",
-    visual:"Visual",cost:"Usage"};
+    visual:"Visual",cost:"Usage",stopped:"Stopped",interrupted:"Interrupted"};
+  // Callers that keep the open case beyond this page (autosave, case files) and
+  // add to its report. See the case section of main.js.
+  let changed = () => {}, extras = () => [];
   function describe(ev) {
     switch(ev.type) {
       case "budget": return "Call " + ev.used + " of " + ev.limit + (ev.used===ev.limit ? " · Final report" : "");
@@ -64,7 +67,9 @@ const Workspace = (() => {
       case "tool_call": return JSON.stringify(ev.input, null, 2);
       case "visual": return ev.spec.title || ev.spec.type;
       case "entities": return ev.board.total + " entities";
-      case "finish": return ev.ok ? "Investigation complete" : "Investigation interrupted";
+      case "finish": return ev.outcome === "stopped" ? "Stopped by you" : ev.ok ? "Investigation complete" : "Investigation interrupted";
+      case "stopped": return "Stopped by you";
+      case "interrupted": return "Interrupted by a page reload";
       case "cost": return ev.summary.steps + " model calls";
       default: return String(ev.text || "");
     }
@@ -81,6 +86,7 @@ const Workspace = (() => {
     journal.push(row);
     count(row);
     if (!paused) append(row);
+    changed();
   }
   function count(row) {
     if (["budget","usage","review"].includes(row.type)) calls++;
@@ -195,7 +201,7 @@ const Workspace = (() => {
     $("visualStage").scrollTo(0,0);
   }
   function download() {
-    const lines = ["# "+($("caseName").value.trim() || "Aware investigation"), new Date().toISOString()];
+    const lines = ["# "+($("caseName").value.trim() || "Aware investigation"), new Date().toISOString(), ...extras()];
     for(const row of journal) {
       lines.push("## "+clock(row.time)+" · "+(row.name || labels[row.type]),describe(row));
       if(row.spec?.rows)for(const c of row.spec.rows)lines.push("- "+[c.label,c.observation,c.interpretation,c.check].join(" · "));
@@ -276,6 +282,7 @@ const Workspace = (() => {
     if(paused) togglePause();
     $("liveStatus").textContent="Ready";
     refresh();
+    changed();
   }
   function restore(snapshot) {
     if(state.running)return;
@@ -532,5 +539,11 @@ const Workspace = (() => {
     const last=journal.slice().reverse().find(e=>e.type==="text"||e.type==="bot");
     return last?.text || "";
   }
-  return {init,record,diagram,chat,reset,busy,report,detachCase};
+  /** The open case as data: what a case file or the autosave holds. */
+  function snapshot(){
+    return {title:$("caseName").value.trim(), engine:state.engine, history:state.agentHistory, rows:journal};
+  }
+  return {init,record,diagram,chat,reset,busy,report,detachCase,restore,snapshot,
+    replaying:()=>replaying, isEmpty:()=>!journal.length,
+    onChange:fn=>{changed=fn}, reportExtras:fn=>{extras=fn}};
 })();
