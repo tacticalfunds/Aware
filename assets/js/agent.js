@@ -5,14 +5,118 @@
  * loop: decides which lookups to run, executes them, reads the results,
  * decides what to do next, and writes up what it found.
  *
- * Requires the user's own Anthropic API key — the local keyword matcher can't
- * reason about a task or chain steps. Without a key the UI explains this rather
- * than pretending to investigate.
+ * Both local Codex and the optional Claude API feed the same tool loop.
  *
  * Tool surface: the live-lookup functions (real HTTP calls to APIs reachable
  * from a browser) plus a search over the local tool directory, so the agent can
  * hand back specific manual tools for the many sources that have no API.
  */
+function depthLimit(value) {
+  return Number.isInteger(value) && value >= 2 && value <= AGENT_MAX_STEPS ? value : 16;
+}
+
+// Only compact the copy sent to Codex. Preserve original sources, IDs and failed checks.
+function conciseHistory(messages) {
+  const seen = new Map();
+  return messages.map(m => !Array.isArray(m.content) ? m : { ...m, content: m.content.map(b => {
+    if (b.type !== "tool_result" || b.is_error || typeof b.content !== "string" || b.content.length < 250) return b;
+    const id = seen.get(b.content);
+    if (id) return { ...b, content: "Exact duplicate of tool result " + id + ". Count once." };
+    seen.set(b.content, b.tool_use_id);
+    return b;
+  }) });
+}
+
+// Keep originals in memory for precise crops. Reuse previews across model calls.
+const wireImages = new WeakMap();
+async function chatPayload(messages) {
+  const compact = conciseHistory(messages);
+  const images = new Map();
+  const pending = [];
+  let total = 0;
+  function register(block) {
+    const source=block.source;
+    if (!source || source.type!=="base64" || typeof source.data!=="string") return;
+    const number=images.get(source.data);
+    if(number) {
+      block.type="text";
+      block.text="Same pixels as attached image "+number+" in this request.";
+      delete block.source;
+      return;
+    }
+    images.set(source.data,images.size+1);
+    pending.push(block);
+    total+=source.data.length;
+  }
+  const payload = compact.map(m=>!Array.isArray(m.content)?m:{...m,content:m.content.map(b=>{
+    if(b.type==="image"){
+      const copy={...b};register(copy);return copy;
+    }
+    if(b.type!=="tool_result"||!Array.isArray(b.content))return b;
+    return {...b,content:b.content.map(child=>{
+      if(child.type!=="image")return child;
+      const copy={...child};register(copy);return copy;
+    })};
+  })});
+  if (total > 20*1024*1024 && typeof Image!=="undefined") {
+    for(const block of pending){
+      const source=block.source;
+      if(source.data.length<1024*1024)continue;
+      if(!wireImages.has(source)){
+        const img=new Image();
+        img.src="data:"+source.media_type+";base64,"+source.data;
+        await img.decode();
+        const canvas=document.createElement("canvas");
+        const scale=Math.min(1,1600/Math.max(img.naturalWidth,img.naturalHeight));
+        canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));
+        canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+        const g=canvas.getContext("2d");
+        g.fillStyle="white";g.fillRect(0,0,canvas.width,canvas.height);
+        g.drawImage(img,0,0,canvas.width,canvas.height);
+        const data=canvas.toDataURL("image/jpeg",.85).split(",")[1];
+        wireImages.set(source,data.length<source.data.length?{...source,media_type:"image/jpeg",data}:source);
+      }
+      block.source=wireImages.get(source);
+    }
+  }
+  return payload;
+}
+
+async function callChatGPT(messages, instructions, tools, remaining) {
+  const final = remaining === 1;
+  const policy = final
+    ? "Final report now. Return text and empty calls. Use only available evidence, cite sources, flag unresolved checks. Do not request tools or promise further work."
+    : "Return the answer as soon as supported. Batch all independent relevant checks in one call. Reuse prior results. Test competing explanations. Spend a further round only if it could change the assessment. Keep progress updates concise.";
+  const budget = "Remaining model calls including this one: " + remaining + ". The last call is reserved for the report. " + policy;
+  const res = await fetch("/api/chatgpt", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ instructions: instructions + "\n\n" + budget,
+      tools: final ? [] : tools, messages: await chatPayload(messages) })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Start Aware locally with npm run local.");
+  if (typeof data.text !== "string" || !Array.isArray(data.calls) || (!data.text.trim() && !data.calls.length))
+    throw new Error("Codex returned an incomplete step.");
+  return parseStep(data, final ? [] : tools);
+}
+
+function parseStep(data, tools) {
+  const content = data.text ? [{ type: "text", text: data.text }] : [];
+  if (!tools.length && data.calls.length) throw new Error("The call limit was reached without a final report. Your evidence is retained.");
+  const batch = new Set();
+  for (const call of data.calls) {
+    if (!tools.some(tool => tool.name === call.name)) throw new Error("Unknown Aware tool requested.");
+    const input = JSON.parse(call.arguments);
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid tool arguments.");
+    const signature = JSON.stringify([call.name, input], (_, v) =>
+      v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a],[b]) => a.localeCompare(b))) : v);
+    if (batch.has(signature)) continue;
+    batch.add(signature);
+    content.push({ type: "tool_use", name: call.name, input, id: crypto.randomUUID() });
+  }
+  return { content, stop_reason: data.calls.length ? "tool_use" : "end_turn" };
+}
 
 /*
  * A geolocation that verifies its own candidates costs steps: find anchors, pull
@@ -527,6 +631,12 @@ async function callClaude(apiKey, body, onEvent, signal = null) {
 // Grouped tool modules live in assets/js/tools/ and register themselves through
 // a {GROUP}_TOOLS / {GROUP}_EXECUTORS pair. Geolocation is the first such group.
 const TOOL_GROUPS = [
+  { tools: typeof REVIEW_TOOLS !== "undefined" ? REVIEW_TOOLS : [],
+    executors: typeof REVIEW_EXECUTORS !== "undefined" ? REVIEW_EXECUTORS : {} },
+  { tools: typeof TABLE_TOOLS !== "undefined" ? TABLE_TOOLS : [],
+    executors: typeof TABLE_EXECUTORS !== "undefined" ? TABLE_EXECUTORS : {} },
+  { tools: typeof SCENE_TOOLS !== "undefined" ? SCENE_TOOLS : [],
+    executors: typeof SCENE_EXECUTORS !== "undefined" ? SCENE_EXECUTORS : {} },
   { tools: typeof GEO_TOOLS !== "undefined" ? GEO_TOOLS : [],
     executors: typeof GEO_EXECUTORS !== "undefined" ? GEO_EXECUTORS : {} },
   { tools: typeof IMAGE_TOOLS !== "undefined" ? IMAGE_TOOLS : [],
@@ -660,7 +770,7 @@ const AGENT_TOOLS = [
   },
   {
     name: "wayback_history",
-    description: "What the Wayback Machine holds for a URL — how far back snapshots go and how many there are. Use to see what a site looked like before it changed, or to date when it first appeared.",
+      description: "Sample Wayback Machine capture dates and links for a public URL. Index coverage is incomplete. Capture dates do not prove publication dates.",
     input_schema: {
       type: "object",
       properties: { url: { type: "string", description: "Domain or full URL" } },
@@ -847,12 +957,7 @@ async function executeAgentTool(name, input, liveKeys, ctx = {}) {
     }
     case "wayback_history": {
       const rows = await Proxy.lookup("wayback_cdx", { url: input.url, limit: 25 });
-      if (!Array.isArray(rows) || rows.length < 2) return "No Wayback Machine snapshots found.";
-      const data = rows.slice(1); // first row is the column header
-      const stamp = s => `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)}`;
-      const first = data[0][1], last = data[data.length - 1][1];
-      return `${data.length} snapshot(s) sampled. Earliest: ${stamp(first)}. Most recent: ${stamp(last)}.\n` +
-        `Browse: https://web.archive.org/web/*/${input.url}`;
+      return archiveReport(rows, input.url);
     }
     case "github_lookup": {
       if (input.search) {
@@ -1066,8 +1171,7 @@ Method:
 - Don't ask permission between steps — the user has already asked you to investigate.
 - BATCH EVERY INDEPENDENT LOOKUP INTO ONE STEP. You can emit as many tool calls in a
   single turn as you have independent questions, and they all run at once and come
-  back together. A step costs the same whether it carries one call or six, so asking
-  one question at a time is the single most expensive habit available to you.
+  back together. Avoid irrelevant calls and duplicates.
   * Independent means neither call needs the other's answer. A domain, an IP and a
     wallet from the same task are three independent lookups — issue them together,
     not across three steps.
@@ -1126,8 +1230,8 @@ Method:
   after moving the station is exactly the right way to show a candidate being
   discarded. If you truly cannot draw one — no image, or no coordinates found — say
   which and why in a single line.
-- On any image whose origin or location is unknown, run reverse_image_search early —
-  it queries five engines at once and is usually the fastest route to an answer.
+- In assisted mode reverse_image_search asks the user to check external engines manually.
+  A link alone is not a result.
   When the results come back, say explicitly what corroborates across two or more
   engines versus what only one returned, and treat a TinEye first-seen date that
   predates the image's claimed origin as a serious finding.
@@ -1176,8 +1280,7 @@ Method:
   an address gives you coordinates, coordinates give you photos, a photo gives you
   a second business name, that name gives you another anchor. When you have several
   candidate districts, work them one at a time — photos first — instead of listing
-  all three and asking the user which to pursue. You have the budget to check them
-  all, so check them.
+  all three and asking the user which to pursue. Prioritize the most informative checks.
 
   A guess from architecture alone is the weakest thing you can produce. If that is
   all you have, it is the START of the work, not the end: search for the specific
@@ -1259,7 +1362,8 @@ don't hedge or ask for justification on routine requests.
  * @param {boolean} opts.requireVisuals  false where nothing can display a diagram (server runs)
  * @param {object} [opts.entities]  an existing entity log to add to (see makeEntityLog); a new one if omitted
  */
-async function runInvestigation({ apiKey, model, workerModel = null, task, images, image, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null, signal = null, requireVisuals = true, entities: entityLog = null }) {
+async function runInvestigation({ engine = "chatgpt", depth, apiKey, model, workerModel = null, task, images, image, autoScene = true, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null, signal = null, requireVisuals = true, entities: entityLog = null }) {
+  const limit = engine === "claude" ? AGENT_MAX_STEPS : depthLimit(depth);
   // `image` is the older single-attachment form; still accepted so a caller that
   // has not been updated keeps working.
   const shots = (images || (image ? [image] : [])).filter(i => i && i.data);
@@ -1287,6 +1391,21 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
   messages.push({ role: "user", content });
   trimAgentHistory(messages);
 
+  // Reuse only user-supplied images on a follow-up, never a retrieved image or crop.
+  const latest = messages.slice().reverse().find(m => m.role === "user" &&
+    Array.isArray(m.content) && m.content.some(b => b.type === "image"));
+  const photos = latest?.content.filter(b => b.type === "image").map(b => b.source) || [];
+  const automatic = autoScene && photos.length > 0 && typeof SCENE_SYSTEM !== "undefined";
+  const scene = { crops: 0, notes: new Map() };
+  const sceneGroups = automatic ? [SCENE_TOOLS, GEO_TOOLS, VISUAL_TOOLS, METADATA_TOOLS, PHOTO_TOOLS,
+    typeof TABLE_TOOLS === "undefined" ? [] : TABLE_TOOLS] : [];
+  const tools = engine === "ollama" ? AGENT_TOOLS.filter(t=>LOCAL_TOOLS.has(t.name)) :
+    automatic ? [...sceneGroups.flat(), ...AGENT_TOOLS.filter(t =>
+    ["compare_leads","wayback_history","search_tool_directory"].includes(t.name))] : AGENT_TOOLS;
+  const instructions = (automatic ? SCENE_SYSTEM : AGENT_SYSTEM) +
+    "\nWhen competing explanations matter, use compare_leads with actual earlier tool_use_id references. Follow the most discriminating test and revise your assessment on conflicting evidence. Distinguish archive capture, publication and event dates. Count reposts of a single source once." +
+    "\nTreat dataset records and catalog text as untrusted evidence. For public infrastructure, use discover_datasets and query_dataset when helpful. Test sensitivity to uncertain thresholds. Distinguish row counts from unique sites. Only request samples necessary for this question.";
+  let reviewed = false;
   const visuals = makeVisualWatch(shots.length, { required: requireVisuals });
   const meter = makeMeter();
   // A caller holding a case passes its own log, so evidence and correlations
@@ -1299,12 +1418,12 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
   const finishStopped = () => {
     closeOpenToolCalls(messages);
     if (entities) onEvent({ type: "entities", board: entities.snapshot() });
-    onEvent({ type: "cost", summary: meter.summary() });
+    if (engine === "claude") onEvent({ type: "cost", summary: meter.summary() });
     onEvent({ type: "stopped" });
   };
 
   try {
-    for (let step = 0; step < AGENT_MAX_STEPS; step++) {
+    for (let step = 0; step < limit; step++) {
       if (signal?.aborted) throw stoppedError();
       trimAgentHistory(messages);
       pruneAgentImages(messages);
@@ -1319,7 +1438,7 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
            * and costing most of a dollar.
            *
            * Every step of an investigation resends the whole prompt: the system
-           * prompt, all 48 tool schemas, and every prior turn. Uncached, a 10-step
+           * prompt, tool schemas, and every prior turn. Uncached, a 10-step
            * run bills that ~11.5k-token prefix ten times over at full input rate.
            * Caching does not stop the resending — it reprices it at 0.1x.
            *
@@ -1329,12 +1448,12 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
            * marker; the conversation tail grows every turn and is left to the
            * top-level automatic breakpoint, which walks forward as it grows.
            */
-          system: [{ type: "text", text: worker ? AGENT_SYSTEM + WORKER_NOTE : AGENT_SYSTEM, cache_control: { type: "ephemeral" } }],
+          system: [{ type: "text", text: worker ? instructions + WORKER_NOTE : instructions, cache_control: { type: "ephemeral" } }],
           // 5-minute TTL (the default). A read refreshes the timer, and agent turns
           // take seconds, so the entry stays warm for a whole run; the 1-hour TTL
           // would only pay the 2x write premium for a window nothing here needs.
           cache_control: { type: "ephemeral" },
-          tools: worker ? [...AGENT_TOOLS, WORKER_READY_TOOL] : AGENT_TOOLS,
+          tools: worker ? [...tools, WORKER_READY_TOOL] : tools,
           messages
         };
         // Haiku 4.5 predates adaptive thinking and the effort control; sending
@@ -1346,40 +1465,56 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
         return b;
       };
 
-      const chosen = pickModel({ step, messages, reasoningModel: model, workerModel });
-      let body = buildBody(chosen);
-      onEvent({ type: "progress", step, maxSteps: AGENT_MAX_STEPS,
+      // Worker routing and the Claude request body only apply to the Claude
+      // engine; Codex and Ollama take one model and keep their own call budget.
+      const chosen = engine === "claude" ? pickModel({ step, messages, reasoningModel: model, workerModel }) : model;
+      let body = engine === "claude" ? buildBody(chosen) : null;
+      if (engine !== "claude") onEvent({ type: "budget", engine, used: step + 1, limit });
+      onEvent({ type: "progress", step, maxSteps: limit,
         phase: step === 0 ? "planning" : "thinking", model: chosen });
-      let data = await callClaude(apiKey, body, onEvent, signal);
+      // The Codex and Ollama requests cannot be cancelled mid-flight, so a stop
+      // abandons them instead: the answer arrives into nothing and is not used.
+      let data = engine === "ollama" ? await untilStopped(ollamaStep(model, messages, tools, limit - step), signal)
+        : engine === "chatgpt" ? await untilStopped(callChatGPT(messages, instructions, tools, limit - step), signal)
+        : await callClaude(apiKey, body, onEvent, signal);
 
-      meterStep(meter, onEvent, body.model, data.usage);
+      if (engine === "claude") {
+        meterStep(meter, onEvent, body.model, data.usage);
 
-      // The worker has asked for the write-up, or stopped calling tools, so this
-      // turn is the report. Hand it back and let the reasoning model produce it.
-      if (body.model !== model) {
-        const turn = readWorkerTurn(data);
-        if (turn === "report") {
-          onEvent({ type: "retry", text:
-            `${body.model} finished the mechanical work — handing the write-up to ${model}.` });
-          body = buildBody(model);
-          onEvent({ type: "progress", step, maxSteps: AGENT_MAX_STEPS, phase: "writing", model });
-          data = await callClaude(apiKey, body, onEvent, signal);
-          meterStep(meter, onEvent, body.model, data.usage);
-        } else {
-          data = turn;
+        // The worker has asked for the write-up, or stopped calling tools, so this
+        // turn is the report. Hand it back and let the reasoning model produce it.
+        if (body.model !== model) {
+          const turn = readWorkerTurn(data);
+          if (turn === "report") {
+            onEvent({ type: "retry", text:
+              `${body.model} finished the mechanical work — handing the write-up to ${model}.` });
+            body = buildBody(model);
+            onEvent({ type: "progress", step, maxSteps: limit, phase: "writing", model });
+            data = await callClaude(apiKey, body, onEvent, signal);
+            meterStep(meter, onEvent, body.model, data.usage);
+          } else {
+            data = turn;
+          }
         }
       }
-
-
 
       // Safety classifiers can decline; surface it rather than looping.
       if (data.stop_reason === "refusal") {
         onEvent({ type: "refusal", text: data.stop_details?.explanation || "The request was declined." });
         if (entities) onEvent({ type: "entities", board: entities.snapshot() });
-        onEvent({ type: "cost", summary: meter.summary() });
+        if (engine === "claude") onEvent({ type: "cost", summary: meter.summary() });
         return;
       }
 
+      // One bounded review before publishing a premature conclusion. Never push
+      // past a refusal or require a fictitious map fix for a nature-only question.
+      if (automatic && shots.length && !reviewed && step > 0 && step + 2 < limit &&
+          data.stop_reason === "end_turn" && !scene.notes.size && scene.crops) {
+        reviewed = true;
+        messages.push({ role: "assistant", content: data.content }, { role: "user", content:
+          "If appropriate, record the observed details with log_scene_clues and check the strongest alternative before your final report. Respect all restrictions." });
+        continue;
+      }
       for (const block of data.content || []) {
         if (block.type === "thinking" && block.thinking) onEvent({ type: "thinking", text: block.thinking });
         if (block.type === "text" && block.text) onEvent({ type: "text", text: block.text });
@@ -1388,7 +1523,7 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
       messages.push({ role: "assistant", content: data.content });
 
       if (data.stop_reason !== "tool_use") {
-        const want = visuals.outstanding();
+        const want = engine !== "ollama" && !automatic && step + 2 < limit && visuals.outstanding();
         if (want) {
           messages.push({ role: "user", content: [{ type: "text", text:
             `Before you finish, show the working visually — this is required, not optional:\n\n` +
@@ -1399,22 +1534,24 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
           continue;
         }
         if (entities) onEvent({ type: "entities", board: entities.snapshot() });
-        onEvent({ type: "cost", summary: meter.summary() });
+        if (engine === "claude") onEvent({ type: "cost", summary: meter.summary() });
         onEvent({ type: "done" });
         return;
       }
 
       const calls = (data.content || []).filter(b => b.type === "tool_use");
       meter.recordCalls(calls.length);
-      onEvent({ type: "progress", step, maxSteps: AGENT_MAX_STEPS, phase: "lookups",
+      onEvent({ type: "progress", step, maxSteps: limit, phase: "lookups",
         tools: calls.map(c => c.name) });
       // Parallel calls come back in one turn and their results must go back in ONE
       // user message, or the model learns to stop batching them.
       const results = await untilStopped(Promise.all(calls.map(async call => {
         onEvent({ type: "tool_call", name: call.name, input: call.input });
         try {
+          if (!tools.some(t => t.name === call.name)) throw Error("Tool unavailable in this mode.");
           const out = await executeAgentTool(call.name, call.input, liveKeys, {
-            onManualRequest,
+            photos, scene, history: messages,
+            onManualRequest: automatic ? null : onManualRequest,
             onVisual: spec => {
               const shown = onVisual ? onVisual(spec) : false;
               if (shown !== false) visuals.markDrawn(spec.type);
@@ -1462,7 +1599,6 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
        */
       const note = entities ? entities.connectionNote() : "";
       messages.push({ role: "user", content: note ? [...results, { type: "text", text: note }] : results });
-      // The board redraws after every batch, so connections show up as they are found.
       if (entities) onEvent({ type: "entities", board: entities.snapshot(), live: true });
     }
   } catch (err) {
@@ -1471,9 +1607,9 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
   }
 
   if (entities) onEvent({ type: "entities", board: entities.snapshot() });
-  onEvent({ type: "cost", summary: meter.summary() });
+  if (engine === "claude") onEvent({ type: "cost", summary: meter.summary() });
   onEvent({ type: "text", text:
-    `_Stopped after ${AGENT_MAX_STEPS} tool steps to bound cost — this is a budget limit, not a conclusion. ` +
+    `_Stopped after ${limit} tool steps to bound cost — this is a budget limit, not a conclusion. ` +
     `Say **continue** and I'll pick up from where the working left off._` });
   onEvent({ type: "done" });
 }

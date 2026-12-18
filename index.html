@@ -5,12 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta name="color-scheme" content="dark" />
 <meta name="theme-color" content="#0b0f14" />
-<title>Aware — OSINT Tool Concierge</title>
+<title>Aware · Investigation workspace</title>
 <meta name="description" content="One AI chatbot for the entire OSINT toolkit — search, geolocation, breach data, social media, domain recon, dark web and more, all in one place." />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🛰️</text></svg>" />
 <link rel="stylesheet" href="assets/css/styles.css" />
 <link rel="stylesheet" href="assets/css/compact.css" media="(max-width: 900px)" id="compactCss" />
 <link rel="stylesheet" href="assets/css/narrow.css" media="(max-width: 560px)" id="narrowCss" />
+<link rel="stylesheet" href="assets/css/workspace.css" />
+<script>
+try { document.documentElement.dataset.theme = localStorage.getItem("aware_theme") || "watchtower"; }
+catch { document.documentElement.dataset.theme = "watchtower"; }
+</script>
 <script>
 /*
  * Runs before first paint, deliberately: some in-app browsers, and Safari's
@@ -72,52 +77,45 @@
 
   <header class="topbar">
     <div class="brand">
-      <span class="brand-mark">🛰️</span>
-      <div>
-        <h1>Aware</h1>
-        <p class="tagline">One concierge for the whole OSINT toolkit</p>
-      </div>
+      <svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true"><path d="M2 30 16 4h5L7 30zM11 30l11-20 12 20h-6l-6-11-6 11z" fill="currentColor"/><circle cx="22" cy="28" r="2.5" fill="currentColor"/></svg>
+      <h1>AWARE</h1>
     </div>
-    <button id="settingsBtn" class="settings-btn" title="AI settings" aria-label="Settings">⚙️ AI settings</button>
+    <nav class="views" aria-label="Workspace">
+      <button id="chatView" aria-pressed="true" data-icon="chat">Investigation</button>
+      <button id="toolsView" aria-pressed="false" data-icon="grid">Tools</button>
+      <button id="casesView" data-icon="folder">Cases</button>
+    </nav>
+    <div class="head-actions">
+      <label class="scheme"><i></i><select id="themeSelect" aria-label="Theme">
+        <option value="watchtower">Watchtower</option><option value="obsidian">Obsidian</option>
+        <option value="blacksite">Blacksite</option><option value="redacted">Redacted</option>
+        <option value="argus">Argus</option><option value="spectre">Spectre</option>
+      </select></label>
+      <button id="settingsBtn" title="AI settings" aria-label="AI settings" data-icon="settings"></button>
+    </div>
   </header>
 
   <main class="layout">
 
     <section class="chat-panel">
       <div class="chat-header">
-        <span>Concierge</span>
+        <span id="newCaseSlot"></span>
+        <button type="button" id="notesBtn" class="font-btn case-btn" aria-expanded="false" aria-controls="caseNotes"
+                title="Your own notes for this case">📝<span class="notes-label"> Notes</span></button>
+        <span id="caseSaveState" class="case-save" role="status" aria-live="polite"></span>
         <div class="chat-header-right">
           <div class="font-size-control" role="group" aria-label="Text size">
             <button type="button" id="fontDown" class="font-btn" aria-label="Smaller text" title="Smaller text">A−</button>
             <button type="button" id="fontUp" class="font-btn" aria-label="Larger text" title="Larger text">A+</button>
           </div>
-          <button type="button" id="widenChat" class="font-btn wide-btn" aria-label="Toggle wide chat" title="Toggle wide chat">⇔</button>
-          <span id="modeBadge" class="mode-badge">Local mode</span>
+          <span id="modeBadge" class="mode-badge">ChatGPT · Subscription</span>
+          <button id="monitorBtn" data-icon="split" title="Toggle monitor (Alt+M)" aria-label="Toggle monitor"></button>
+          <button id="widenChat" data-icon="expand" aria-label="Full-screen chat" title="Full-screen chat (Alt+F)"></button>
         </div>
       </div>
 
-      <!-- The current case: its name, whether it is saved, the case-file menu and
-           the user's own notes. See assets/js/casefile.js. -->
-      <div class="case-strip">
-        <input id="caseTitle" class="case-title" type="text" maxlength="200" autocomplete="off"
-               placeholder="Untitled case" aria-label="Case title" />
-        <span id="caseSaveState" class="case-save" role="status" aria-live="polite">Not saved</span>
-        <button type="button" id="notesBtn" class="font-btn case-btn" aria-expanded="false" aria-controls="caseNotes"
-                title="Your own notes for this case">📝 Notes</button>
-        <div class="case-menu-wrap">
-          <button type="button" id="caseBtn" class="font-btn case-btn" aria-haspopup="menu" aria-expanded="false"
-                  aria-controls="caseMenu" title="Save, open, export or start a case">🗂️ Case ▾</button>
-          <div id="caseMenu" class="case-menu" role="menu" hidden>
-            <button type="button" role="menuitem" data-case="save">💾 Save case file <span>.json</span></button>
-            <button type="button" role="menuitem" data-case="export">📄 Export report <span>.md</span></button>
-            <button type="button" role="menuitem" data-case="open">📂 Open case file…</button>
-            <button type="button" role="menuitem" data-case="new">🆕 New case</button>
-            <p id="caseMenuNote" class="case-menu-note">Kept in this browser on this device, so it survives a reload.
-              A case file keeps it anywhere.</p>
-          </div>
-        </div>
-        <input id="caseFileInput" type="file" accept=".json,application/json" hidden />
-      </div>
+      <!-- The user's own notes for the case: saved with it, and sent to the agent
+           with the next message whenever they change. See assets/js/casefile.js. -->
       <div id="caseNotes" class="case-notes" hidden>
         <label for="caseNotesInput" class="case-notes-label">Case notes — your own details: known identifiers,
           background, what you're trying to establish. Saved with the case; the agent gets them with your next
@@ -126,7 +124,18 @@
                   placeholder="e.g. Handle seen on a forum: @…, an old email: …, they said they live near …"></textarea>
       </div>
 
-      <div id="chatMessages" class="chat-messages" aria-live="polite"></div>
+      <div id="chatMessages" class="chat-messages" aria-live="polite">
+        <section id="intro">
+          <svg id="terrain" viewBox="0 0 540 182" aria-hidden="true"></svg>
+          <h2>What are we investigating?</h2>
+          <p>Start with a question, a source, or a photograph.</p>
+          <div id="starters">
+            <button data-icon="photo" id="startPhoto">Analyze a photo</button>
+            <button data-icon="check" data-prompt="Verify this claim using independent public sources and flag conflicting evidence. ">Verify a claim</button>
+            <button data-icon="map" data-prompt="Compare the public records and maps for this place. ">Research a place</button>
+          </div>
+        </section>
+      </div>
 
       <div id="chatSuggestions" class="chat-suggestions"></div>
 
@@ -138,15 +147,50 @@
         </div>
       </div>
 
+      <div class="composer">
+      <div id="prefsWarning" role="status" hidden>Browser storage is restricted. Some settings may not persist.</div>
+      <div id="tableNote" hidden><span id="tableLabel"></span><button id="removeTable" type="button" aria-label="Remove table" data-icon="close"></button></div>
+      <div id="depthBar">
+        <label for="depth" title="Maximum ChatGPT calls per message">Depth</label>
+        <input id="depth" type="range" min="2" max="26" step="1" value="16" />
+        <output for="depth" id="depthValue">Deep · 16 calls</output>
+      </div>
       <form id="chatForm" class="chat-input-row">
-        <button type="button" id="attachBtn" class="attach-btn" title="Attach images to investigate" aria-label="Attach images">📎</button>
+        <button type="button" id="attachBtn" data-icon="clip" class="attach-btn" title="Attach images to investigate" aria-label="Attach images"></button>
         <input id="attachInput" type="file" accept="image/*" multiple hidden />
+        <button type="button" id="tableBtn" data-icon="grid" class="attach-btn" title="Attach public CSV, JSON or GeoJSON data" aria-label="Attach dataset"></button>
+        <button type="button" id="mediaBtn" data-icon="play" class="attach-btn" title="Review video or audio" aria-label="Review video or audio"></button>
+        <input id="mediaInput" type="file" accept="video/*,audio/*" hidden />
+        <input id="tableInput" type="file" accept=".csv,.json,.geojson" hidden />
         <input id="chatInput" type="text" autocomplete="off"
-               placeholder="Give me a task — or attach images to investigate" />
-        <button type="submit" id="sendBtn">Send</button>
+               aria-label="Message" placeholder="Ask Aware or add evidence…" />
+        <button type="submit" id="sendBtn" data-icon="send" aria-label="Send"></button>
         <button type="button" id="stopBtn" class="stop-btn" hidden>■ Stop</button>
       </form>
+      </div>
     </section>
+    <aside id="monitor" aria-label="Case monitor">
+      <div id="resizeMonitor" role="separator" aria-label="Resize monitor" tabindex="0"></div>
+      <div class="monitor-head"><h2>Case monitor</h2>
+        <button id="compareBtn" data-icon="check" title="Review a report with another model" aria-label="Review with another model"></button>
+        <button id="dock" data-icon="bottom" title="Switch dock position" aria-label="Switch dock position"></button>
+        <button id="enlarge" data-icon="expand" title="Expand monitor" aria-label="Expand monitor"></button>
+        <button id="hideMonitor" data-icon="close" title="Hide monitor" aria-label="Hide monitor"></button>
+      </div>
+      <div class="monitor-tabs" role="group" aria-label="Monitor view">
+        <button data-panel="log" aria-pressed="true">Activity</button>
+        <button data-panel="strategy">Strategy</button>
+        <button data-panel="evidence">Evidence</button>
+        <button data-panel="visuals">Visuals</button>
+      </div>
+      <div class="monitor-filters">
+        <input id="filterLog" type="search" aria-label="Filter monitor" placeholder="Filter activity…" />
+        <button id="pauseLog" data-icon="pause" title="Pause live view" aria-label="Pause live view"></button>
+        <button id="exportLog" data-icon="download" title="Export case report" aria-label="Export case report"></button>
+      </div>
+      <div id="feed" tabindex="0"></div>
+      <div class="monitor-foot"><span id="liveStatus">Ready</span><span id="totals">0 calls · 0 tools</span></div>
+    </aside>
 
     <section class="directory-panel">
       <div class="directory-hero">
@@ -175,17 +219,81 @@
 
 </div>
 
+<dialog id="viewer" aria-label="Visual viewer">
+  <div class="viewer-bar"><button id="prevVisual" aria-label="Previous visual">←</button>
+    <span id="visualTitle"></span><button id="nextVisual" aria-label="Next visual">→</button>
+    <button id="smaller" aria-label="Zoom out">−</button><button id="fit">Fit</button>
+    <button id="larger" aria-label="Zoom in">+</button><button data-icon="close" id="closeViewer" aria-label="Close viewer"></button>
+  </div>
+  <div id="visualStage"></div>
+</dialog>
+<dialog id="cases" aria-label="Saved cases">
+  <div class="monitor-head"><h2>Local cases</h2><button data-icon="close" id="closeCases" aria-label="Close cases"></button></div>
+  <form id="saveCase"><input id="caseName" required maxlength="90" aria-label="Case title" placeholder="Case title" /><button>Save a copy</button></form>
+  <p>Saved on this browser only. Includes messages, images, results and diagrams. Open a case to resume it.
+    The open case is also kept automatically, so it survives a reload.</p>
+  <div class="case-file-actions">
+    <button type="button" id="saveCaseFile" data-icon="download">Save case file (.json)</button>
+    <button type="button" id="openCaseFile">Open case file…</button>
+    <input id="caseFileInput" type="file" accept=".json,application/json" hidden />
+  </div>
+  <p class="case-file-note">A case file moves a case to another browser or device. Only open case files you trust —
+    what is in them is sent to the model with your next message.</p>
+  <p id="storageInfo"></p>
+  <div id="caseList"></div>
+  <p id="caseNotice" role="status"></p>
+</dialog>
+<dialog id="reviewDialog" aria-label="Second opinion">
+  <div class="monitor-head"><h2>Second opinion</h2><button id="reviewClose" data-icon="close" aria-label="Close review"></button></div>
+  <p>Review a report independently. Edit the excerpt below before sending. This sends the displayed text with review instructions, without other case files or tools.</p>
+  <textarea id="reviewText" aria-label="Text to review" maxlength="24000"></textarea>
+  <select id="reviewProvider" aria-label="Review engine">
+    <option value="ollama">Ollama · local</option>
+    <option value="chatgpt">ChatGPT · subscription</option>
+    <option value="claude">Claude · paid API</option>
+  </select>
+  <button id="sendReview">Send for review</button>
+  <p role="status" id="reviewInfo"></p>
+</dialog>
+<dialog id="mediaReview" aria-label="Media review">
+  <div class="monitor-head"><h2>Media review</h2><button id="mediaClose" data-icon="close" aria-label="Close media"></button></div>
+  <video id="player" controls playsinline preload="auto"></video>
+  <p id="mediaInfo" role="status"></p>
+  <div class="media-actions">
+    <button id="grabFrame">Attach this frame</button>
+    <button id="sampleVideo">Sample 4 frames</button>
+    <button id="measureAudio">Measure audio</button>
+  </div>
+  <canvas id="wave" width="960" height="120" hidden></canvas>
+  <p id="audioReport"></p>
+  <button id="addAudio" hidden>Add measurements to draft</button>
+  <p>The recording stays on this device. Only frames and text you choose go into your draft. Close this window to review them before sending.</p>
+</dialog>
 <div id="settingsModal" class="modal">
   <div class="modal-card">
     <div class="modal-header">
       <h3>AI settings</h3>
       <button id="closeSettings" class="icon-btn" aria-label="Close">✕</button>
     </div>
-    <p class="modal-desc">
-      Without a key, the concierge uses fast local keyword matching over the tool directory — no account needed.
-      Add your own <a href="https://console.anthropic.com/" target="_blank" rel="noopener noreferrer">Anthropic API key</a>
-      to switch on free-form AI answers powered by Claude.
+    <label class="field-label" for="engineSelect">Investigation engine</label>
+    <select id="engineSelect">
+      <option value="chatgpt">ChatGPT · Subscription (default)</option>
+      <option value="ollama">Ollama · On-device model</option>
+      <option value="claude">Claude · Anthropic API</option>
+      <option value="local">Local · Directory and lookups</option>
+    </select>
+    <p class="modal-note" id="chatgptNote">
+      Uses your local Codex sign-in and ChatGPT plan allowance. Messages, images and tool results go to ChatGPT.
+      Run <code>codex login</code> and <code>npm run local</code> on your computer.
     </p>
+    <div id="ollamaFields" hidden>
+      <label for="ollamaName" class="field-label">Installed Ollama model</label>
+      <input id="ollamaName" list="modelOptions" type="text" autocomplete="off" placeholder="Choose an installed model" />
+      <datalist id="modelOptions"></datalist>
+      <button id="findModels" class="btn-secondary">Find models</button>
+      <p id="ollamaInfo" class="modal-note">Open Ollama and run Aware locally. Uses on-device tools only. Image analysis requires a vision model.</p>
+    </div>
+    <div id="claudeFields" hidden>
     <label class="field-label" for="apiKeyInput">Anthropic API key</label>
     <input id="apiKeyInput" type="password" placeholder="sk-ant-..." autocomplete="off" />
     <label class="field-label" for="modelSelect">Model</label>
@@ -217,7 +325,15 @@
       Your key is stored only in this browser's local storage and sent directly to Anthropic's API —
       never to any server of ours. Clear it any time.
     </p>
+    </div>
 
+    <label class="field-label" for="autoScene">
+      <input type="checkbox" id="autoScene" checked /> Investigate photos automatically
+    </label>
+    <p class="modal-note">
+      Examine small details and check public sources without pausing for manual searches.
+      Extra checks use more model allowance. Clear this option for assisted lookups.
+    </p>
     <details class="live-keys-section">
       <summary>Live lookup API keys (optional)</summary>
       <p class="modal-desc">
@@ -268,6 +384,9 @@
 <script src="assets/js/entities.js"></script>
     <script src="assets/js/proxy.js"></script>
 <script src="assets/js/tools/geo.js"></script>
+<script src="assets/js/tools/datasets.js"></script>
+<script src="assets/js/tools/review.js"></script>
+  <script src="assets/js/tools/scene.js"></script>
 <script src="assets/js/tools/image.js"></script>
 <script src="assets/js/tools/metadata.js"></script>
 <script src="assets/js/tools/visual.js"></script>
@@ -276,6 +395,9 @@
 <script src="assets/js/live-lookup.js"></script>
 <script src="assets/js/agent.js"></script>
 <script src="assets/js/casefile.js"></script>
+<script src="assets/js/workspace.js"></script>
+<script src="assets/js/media.js"></script>
+<script src="assets/js/models.js"></script>
 <script src="assets/js/main.js"></script>
 </body>
 </html>

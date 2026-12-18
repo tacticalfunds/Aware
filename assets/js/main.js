@@ -1,28 +1,54 @@
 /** UI wiring: directory grid, search/filter, chat panel, settings modal. */
 
+// Denied browser storage must not disable chat or trap the settings dialog.
+const awarePrefs = {
+  warn() {
+    const warning = document.getElementById?.("prefsWarning");
+    if (warning) warning.hidden = false;
+  },
+  getItem(key) {
+    try { return localStorage.getItem(key); } catch { this.warn(); return null; }
+  },
+  setItem(key,value) {
+    try { localStorage.setItem(key,value); } catch { this.warn(); }
+  },
+  removeItem(key) {
+    try { localStorage.removeItem(key); } catch { this.warn(); }
+  },
+  keys() {
+    try {
+      const keys = JSON.parse(this.getItem("aware_live_keys") || "{}");
+      if (keys && typeof keys === "object" && !Array.isArray(keys)) return keys;
+    } catch { /* Recover a damaged preference without losing other settings. */ }
+    this.warn();
+    return {};
+  }
+};
+
 const state = {
   activeCategory: "all",
   searchTerm: "",
-  apiKey: localStorage.getItem("aware_api_key") || "",
-  model: localStorage.getItem("aware_model") || "claude-sonnet-5",
-  routing: localStorage.getItem("aware_routing") === "on" ? "on" : "off",
+  engine: awarePrefs.getItem("aware_engine") || "chatgpt",
+  ollama: awarePrefs.getItem("aware_ollama") || "",
+  autoScene: awarePrefs.getItem("aware_auto_scene") !== "off",
+  apiKey: awarePrefs.getItem("aware_api_key") || "",
+  model: awarePrefs.getItem("aware_model") || "claude-sonnet-5",
+  routing: awarePrefs.getItem("aware_routing") === "on" ? "on" : "off",
   // Claude-format conversation the agent appends to, so follow-up turns continue the
   // same investigation with the same findings and tool surface.
   agentHistory: [],
-  liveKeys: JSON.parse(localStorage.getItem("aware_live_keys") || "{}"),
+  liveKeys: awarePrefs.keys(),
   // Each: { media_type, data, name, url, metadata } — data is bare base64, url is
   // the data: URL kept for rendering annotations back over the right photo.
   attachedImages: [],
   sentImages: [],   // the set handed to the agent on the last turn
-  // The current case (see casefile.js): transcript, notes, title. The agent
-  // history and the entity log that belong to it live in agentHistory and
-  // entityLog, because the agent appends to them directly.
-  case: null,
-  caseReady: false,
+  // The user's own case notes, and the last version of them the agent was sent
+  // (see withCaseNotes). The case itself is Workspace's journal.
+  case: { notes: "", notesSent: "" },
   // One log for the whole case, so evidence and connections span follow-ups.
   entityLog: null,
-  fontStep: Math.min(5, Math.max(0, parseInt(localStorage.getItem("aware_font_step") ?? "1", 10) || 0)),
-  chatWidth: localStorage.getItem("aware_chat_width") === "wide" ? "wide" : "normal"
+  fontStep: Math.min(5, Math.max(0, parseInt(awarePrefs.getItem("aware_font_step") ?? "1", 10) || 0)),
+  depth: depthLimit(Number(awarePrefs.getItem("aware_depth")))
 };
 
 const els = {};
@@ -31,7 +57,7 @@ document.addEventListener("DOMContentLoaded", () => {
   cacheEls();
   // Probe for the server-side proxy; when present it removes the CORS ceiling and
   // may supply API keys, so the agent gets a much larger set of runnable tools.
-  Proxy.detect().then(ok => { if (ok) updateModeBadge(); });
+  state.ready = Proxy.detect().then(updateModeBadge);
   renderStats();
   renderCategoryPills();
   renderToolsGrid();
@@ -39,17 +65,11 @@ document.addEventListener("DOMContentLoaded", () => {
   wireChat();
   wireSettings();
   wireChatPrefs();
+  Workspace.init();
+  Tables.wire();
+  wireMediaReview();
+  wireModels();
   updateModeBadge();
-  const welcome = pushBotMessage(
-    `Welcome to **Aware** — a single concierge for the OSINT toolkit. I have ${OSINT_TOOLS_FLAT.length} tools ` +
-    `across ${OSINT_CATEGORIES.length} categories indexed. Tell me what you're investigating, or click a suggestion below.\n\n` +
-    `I can also run **live lookups** — drop an IP, domain, Bitcoin address, or email into the chat and I'll actually ` +
-    `query DNS, ipinfo.io, crt.sh, urlscan.io and blockchain.info for you (add your own Shodan/VirusTotal/AbuseIPDB/` +
-    `Etherscan/HIBP key in AI settings for more).`,
-    [], false, { record: false }
-  );
-  // The welcome belongs to the page, not the case: it survives "New case".
-  document.getElementById(welcome).dataset.keep = "1";
   wireCase();
   // Restoring is asynchronous (IndexedDB); sends wait on this so a fast first
   // message cannot land before the restored conversation it follows.
@@ -86,11 +106,7 @@ function cacheEls() {
   els.fontDown = document.getElementById("fontDown");
   els.fontUp = document.getElementById("fontUp");
   els.widenChat = document.getElementById("widenChat");
-  els.caseTitle = document.getElementById("caseTitle");
   els.caseSaveState = document.getElementById("caseSaveState");
-  els.caseBtn = document.getElementById("caseBtn");
-  els.caseMenu = document.getElementById("caseMenu");
-  els.caseMenuNote = document.getElementById("caseMenuNote");
   els.caseFileInput = document.getElementById("caseFileInput");
   els.notesBtn = document.getElementById("notesBtn");
   els.caseNotes = document.getElementById("caseNotes");
@@ -148,12 +164,7 @@ function setActivePill(id) {
 }
 
 function searchFilteredTools(term) {
-  const tokens = tokenize(term);
-  return OSINT_TOOLS_FLAT
-    .map(tool => ({ tool, score: scoreTool(tool, tokens) }))
-    .filter(s => s.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .map(s => s.tool);
+  return searchTools(term, OSINT_TOOLS_FLAT.length);
 }
 
 // With ~3.5k tools, rendering every card up front would put tens of thousands of
@@ -434,7 +445,7 @@ function renderEntityBoard(board) {
   };
   const chord = (l, attrs) => {
     const p = at(index.get(l.a)), q = at(index.get(l.b));
-    return `<line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${q.x.toFixed(1)}" y2="${q.y.toFixed(1)}" ${attrs}/>`;
+    return `<line data-a="${index.get(l.a)}" data-b="${index.get(l.b)}" x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${q.x.toFixed(1)}" y2="${q.y.toFixed(1)}" ${attrs}/>`;
   };
 
   const edgeSvg = links.map(l => chord(l,
@@ -451,7 +462,7 @@ function renderEntityBoard(board) {
     const right = p.x >= cx;
     const label = truncate(e.value, 16);
     const r = 3 + Math.min(e.sources.length, 3);
-    return `<g>
+    return `<g data-node="${i}" tabindex="0" role="button" aria-label="${escapeHtml(e.value)}">
       ${ringed.has(e.key) ? `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${(r + 2.5).toFixed(1)}"
         fill="none" stroke="${LINK_STYLE.confirmed.ink}" stroke-width="1.2"/>` : ""}
       <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${r.toFixed(1)}"
@@ -501,6 +512,7 @@ function renderEntityBoard(board) {
     </div>
     ${legend}
     ${connList}
+    <div class="graph-detail" aria-live="polite">Select a node to inspect its sources and shared results.</div>
     <div class="board-groups">${groups}</div>
     <p class="board-note">Each entry names the tool that produced it. Grey lines link entities that came
       back from the same lookup. Coloured lines are connections between separate lookups — an email
@@ -521,7 +533,7 @@ function renderEntityBoard(board) {
  * the same history. The flag is taken synchronously, before any await.
  */
 async function sendOnce(fn) {
-  if (state.run || state.sending) return;
+  if (state.run || state.running || state.sending) return;
   state.sending = true;
   try {
     await fn();
@@ -560,27 +572,25 @@ function wireChat() {
 
   wireAttach();
 
-  const suggestions = [
-    "Investigate a person",
-    "Trace a username",
-    "Verify a photo",
-    "Live-check a domain: example.com",
-    "Live-check an IP: 8.8.8.8",
-    "Trace a crypto wallet"
-  ];
-  els.suggestions.innerHTML = "";
-  for (const s of suggestions) {
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.className = "suggestion-chip";
-    chip.textContent = s;
-    chip.addEventListener("click", () => sendOnce(async () => {
-      await state.caseLoaded;
-      pushUserMessage(s);
-      await handleUserQuery(s);
-    }));
-    els.suggestions.appendChild(chip);
-  }
+  const reset = document.createElement("button");
+  reset.type = "button";
+  reset.className = "suggestion-chip";
+  reset.textContent = "New case";
+  reset.title = "Keep the visible transcript and start with fresh model context";
+  reset.addEventListener("click", () => {
+    if (state.running || state.sending) return;
+    if ((state.attachedImages.length || els.chatInput.value.trim()) && !confirm("Clear the current draft and start a new case?")) return;
+    clearAttachment();
+    els.chatInput.value = "";
+    state.agentHistory = [];
+    state.sentImages = [];
+    setInvestigationMetadata([]);
+    Workspace.reset();
+    resetCaseExtras();
+    pushBotMessage("**New case** · Earlier messages and photos will stay on screen and won't be sent with this case.", []);
+  });
+  els.newCase = reset;
+  document.getElementById("newCaseSlot").append(reset);
 }
 
 /* ---------------- Image attachment ---------------- */
@@ -659,13 +669,14 @@ function loadAttachment(file) {
 
   // EXIF must be read from the file itself — the vision API only sees pixels, so
   // without this the embedded GPS and capture time would be silently discarded.
-  extractImageMetadata(file).then(md => {
+  const metadataReady = extractImageMetadata(file).then(md => {
     entry.metadata = md;
+    if (!state.attachedImages.includes(entry)) return;
     if (md) {
       const which = state.attachedImages.length > 1 ? ` in **${entry.name}**` : " in this image";
       pushBotMessage(`📷 **Metadata found${which}:**\n` + formatImageMetadata(md), []);
     }
-  });
+  }).catch(() => { entry.metadata = null; });
 
   /*
    * Reading a file is asynchronous, and Send does not wait for the DOM — hitting
@@ -673,7 +684,7 @@ function loadAttachment(file) {
    * every image. They were filtered out silently, so the user's own bubble showed
    * the photos while the agent was handed none and investigated the text alone.
    */
-  entry.ready = new Promise(resolve => {
+  const pixelsReady = new Promise(resolve => {
     const reader = new FileReader();
     reader.onload = () => {
       const url = String(reader.result);
@@ -691,6 +702,7 @@ function loadAttachment(file) {
     };
     reader.readAsDataURL(file);
   });
+  entry.ready = Promise.all([metadataReady, pixelsReady]);
 }
 
 /** Waits for every in-flight file read, so a fast Send still carries the images. */
@@ -734,26 +746,37 @@ async function handleUserQuery(text) {
   // messages there used to drop follow-ups into a chat path that had no tools at
   // all, so "it's my own number" or "you do it" got a toolless answer that claimed
   // it couldn't run anything — while the tools sat right there unused.
-  if (state.apiKey) {
+  await state.ready;
+  if (state.engine === "chatgpt" && !Proxy.localChat) {
+    pushBotMessage("ChatGPT needs the local Aware server. Run **npm run local** and open **http://127.0.0.1:3000**. " +
+      "You can also select Claude or local lookups in **AI settings**. No message was sent to an AI provider.", []);
+    if (images.length) return;
+  }
+  if (aiEnabled()) {
+    if (state.running) {
+      pushBotMessage("An investigation is still running. Please resend that message when it finishes.", []);
+      return;
+    }
     // Keep a copy: the composer is cleared on send, but annotate_image draws over
     // these later in the run.
     if (images.length) state.sentImages = images;
     clearAttachment();
-    await runAgentTask(text, images);
+    state.running = els.newCase.disabled = true;
+    Workspace.busy(true);
+    try {
+      await runAgentTask(text, images);
+    } finally {
+      state.running = els.newCase.disabled = false;
+      Workspace.busy(false);
+    }
     return;
   }
 
   if (images.length || looksLikeInvestigation(text)) {
     clearAttachment();
     pushBotMessage(
-      "Running an investigation on my own needs an **Anthropic API key** — I have to reason about the " +
-      "task, choose tools, read results and decide what to check next, which local keyword matching " +
-      "can't do." +
-      (images.length
-        ? ` Reading ${images.length > 1 ? `these ${images.length} images` : "an image"} needs one too.`
-        : "") +
-      " Add your key under **AI settings** and I'll take the whole task. Meanwhile, here's what I can " +
-      "still do without one:",
+      "For AI investigations, choose ChatGPT on your computer or Claude with an API key in **AI settings**. " +
+      "Here are the available directory and lookup results:",
       []
     );
     // Fall through — direct lookups and tool matching still work and are worth having.
@@ -769,7 +792,6 @@ async function handleUserQuery(text) {
     try {
       const results = await runLiveLookups(text, state.liveKeys);
       replaceMessageRaw(loadingId, renderLiveBubble(results));
-      caseAppend({ kind: "live", results });
     } catch (err) {
       replaceMessage(loadingId, `Live lookup failed unexpectedly (${err.message}).`, []);
     }
@@ -819,22 +841,23 @@ function buildAgentTask(text, images) {
 async function runAgentTask(text, images) {
   // The image_metadata tool reads from here, so its numbering matches the
   // numbering the agent is given in the task text.
-  if (typeof setInvestigationMetadata === "function") setInvestigationMetadata(images);
+  if (typeof setInvestigationMetadata === "function") setInvestigationMetadata(state.sentImages);
 
   const kind = images.length ? "image" : "lookup";
-  const trace = createTraceBubble(kind, {
-    task: text || (images.length > 1 ? `(investigate ${images.length} images)` : "(investigate this image)")
-  });
+  const trace = createTraceBubble(kind);
   const run = new AbortController();
   setRunning(run);
   try {
     await runInvestigation({
-      apiKey: state.apiKey,
-      model: state.model,
+      engine: state.engine,
+      depth: state.depth,
+      autoScene: state.autoScene,
+      apiKey: state.engine === "claude" ? state.apiKey : "",
+      model: state.engine === "ollama" ? state.ollama : state.engine === "claude" ? state.model : "chatgpt",
       // Routing to a worker only makes sense when the chosen model is bigger
       // than the worker; picking Haiku and then "routing" to Haiku is a no-op.
-      workerModel: state.routing === "on" && state.model !== WORKER_MODEL ? WORKER_MODEL : null,
-      task: withCaseNotes(buildAgentTask(text, images)),
+      workerModel: state.engine === "claude" && state.routing === "on" && state.model !== WORKER_MODEL ? WORKER_MODEL : null,
+      task: withCaseNotes(buildAgentTask(text, images) + (Tables.description() ? "\nAttached dataset: " + Tables.description() : "")),
       images: images.map(i => ({ media_type: i.media_type, data: i.data, name: i.name })),
       liveKeys: state.liveKeys,
       onEvent: ev => trace.push(ev),
@@ -846,6 +869,9 @@ async function runAgentTask(text, images) {
     });
   } catch (err) {
     trace.push({ type: "error", text: err.message || String(err) });
+    setRunning(null);
+    trace.finish(false);
+    return;
   }
   setRunning(null);
   trace.finish();
@@ -997,33 +1023,31 @@ function progressSummary(outcome, steps, ms, cost) {
 }
 
 /*
- * A restored trace shows the status line it finished with, drawn once. It has
- * no ticker: a run reloaded from storage is not running, and a clock counting
- * up from its start time would say otherwise.
+ * A trace redrawn from a saved case shows only the status line it finished
+ * with. It has no ticker: a run replayed from storage is not running, and a
+ * clock counting up from its start would say otherwise.
  */
-function staticProgress(root, entry) {
-  const ms = entry.ended && entry.started ? entry.ended - entry.started : null;
-  const sum = progressSummary(entry.status, entry.steps, ms, entry.cost);
+function replayProgress(root) {
   root.innerHTML =
-    `<div class="progress-line"><span class="progress-phase"></span></div>` +
-    `<div class="progress-meta"></div>` +
-    `<div class="progress-bar"><span style="width:${entry.status === "done" ? 100 : 60}%"></span></div>`;
-  root.querySelector(".progress-phase").textContent = sum.word;
-  root.querySelector(".progress-meta").textContent = sum.meta;
-  root.classList.add(`progress-${entry.status}`);
-  return { update() {}, waiting() {}, finish() {} };
+    `<div class="progress-line"><span class="progress-phase">🔎 Investigation</span></div>` +
+    `<div class="progress-bar"><span style="width:100%"></span></div>`;
+  return {
+    update() {}, waiting() {},
+    finish(outcome) {
+      root.querySelector(".progress-phase").textContent = OUTCOME_WORD[outcome] || OUTCOME_WORD.done;
+      if (outcome !== "done") root.querySelector(".progress-bar span").style.width = "60%";
+      root.classList.add(`progress-${outcome}`);
+    }
+  };
 }
 
 /**
- * A live-updating bubble showing each step the agent takes.
- *
- * Every event it draws is also recorded into the case (see recordTraceEvent),
- * so the same bubble can be redrawn after a reload. `opts.replay` is such a
- * stored entry: the bubble is drawn from it without recording anything and
- * without starting the progress clock.
+ * A live-updating bubble showing each step the agent takes. Every event is
+ * also written to the Workspace journal, which is what a saved case replays;
+ * a bubble created during that replay draws without a running clock.
  */
-function createTraceBubble(kind = "lookup", opts = {}) {
-  const replay = opts.replay || null;
+function createTraceBubble(kind = "lookup") {
+  Workspace.record({type:"start"});
   const id = `msg-${++msgCounter}`;
   const wrap = document.createElement("div");
   wrap.className = "msg msg-bot msg-trace";
@@ -1033,11 +1057,12 @@ function createTraceBubble(kind = "lookup", opts = {}) {
   scrollChatToBottom();
 
   const steps = wrap.querySelector(".trace-steps");
-  const progress = replay
-    ? staticProgress(wrap.querySelector(".trace-status"), replay)
-    : createProgress(wrap.querySelector(".trace-status"), kind);
-  const entry = replay ? null : startTraceEntry(kind, opts.task);
-  const record = ev => { if (entry) recordTraceEvent(entry, ev); };
+  const clueTables = new Map();
+  const status = wrap.querySelector(".trace-status");
+  const progress = Workspace.replaying() ? replayProgress(status) : createProgress(status, kind);
+  const meter = document.createElement("span");
+  meter.className = "call-count";
+  status.after(meter);
   let boardNode = null;
   let outcome = "done";
   const openCards = new Set();
@@ -1053,8 +1078,12 @@ function createTraceBubble(kind = "lookup", opts = {}) {
   return {
     push(ev) {
       progress.update(ev);
-      record(ev);
+      if (ev.type === "thinking") return;
+      Workspace.record(ev);
       switch (ev.type) {
+        case "budget":
+          meter.textContent = ev.used + " / " + ev.limit + " calls";
+          break;
         case "stopped":
           outcome = "stopped";
           // A handoff card left open would invite a paste that goes nowhere.
@@ -1063,11 +1092,10 @@ function createTraceBubble(kind = "lookup", opts = {}) {
             `nothing more is billed. Say <strong>continue</strong> to resume from here.</div>`);
           break;
         case "interrupted":
+          outcome = "interrupted";
           add(`<div class="trace-retry">⚠️ Interrupted by a page reload. Everything found up to the last save is ` +
             `kept above. Say <strong>continue</strong> to resume from here.</div>`);
           break;
-        case "thinking":
-          add(`<details class="trace-thinking"><summary>Reasoning</summary><div>${mdLiteToHtml(ev.text)}</div></details>`);
           break;
         case "tool_call":
           // The handoff renders its own card right below with the same details —
@@ -1111,9 +1139,11 @@ function createTraceBubble(kind = "lookup", opts = {}) {
           // it sits under the latest step.
           const node = renderEntityBoard(ev.board);
           if (node) {
+            // The board is re-sent after every batch; keep one, under the latest step.
             if (boardNode) boardNode.remove();
             boardNode = node;
             steps.appendChild(node);
+            Workspace.diagram(node, "Evidence graph");
             scrollChatToBottom();
           }
           break;
@@ -1163,27 +1193,49 @@ function createTraceBubble(kind = "lookup", opts = {}) {
       }
     },
     /** Renders an agent-produced visual into the trace. Returns false if it can't. */
-    showVisual(spec) {
+    showVisual(spec, replay = false) {
       let node = null;
+      if (spec.type === "clues") {
+        node = clueTables.get(spec.image) || document.createElement("section");
+        node.className = "scene-evidence";
+        const title = document.createElement("strong");
+        title.textContent = "Image " + spec.image + " · Evidence";
+        node.replaceChildren(title);
+        for (const row of spec.rows) {
+          const item = document.createElement("details");
+          const summary = document.createElement("summary");
+          summary.textContent = row.label + " — " + row.observation;
+          item.append(summary);
+          for (const [label, value] of [["Interpretation", row.interpretation], ["Check", row.check]]) {
+            const p = document.createElement("p");
+            const b = document.createElement("b");
+            b.textContent = label + " · ";
+            p.append(b, value);
+            item.append(p);
+          }
+          node.append(item);
+        }
+        clueTables.set(spec.image, node);
+      }
+      if (spec.type === "crop") {
+        node = document.createElement("details");
+        node.className = "scene-crop";
+        node.open = true;
+        const summary = document.createElement("summary");
+        summary.textContent = spec.title;
+        const img = document.createElement("img");
+        img.alt = spec.title;
+        img.src = "data:image/jpeg;base64," + spec.data;
+        node.append(summary, img);
+      }
       if (spec.type === "annotations") node = renderAnnotations(spec.regions, spec.image || 1);
-      else if (spec.type === "triangulation") node = renderTriangulation(spec);
+      else if (spec.type === "triangulation") node = renderTriangulation(spec, replay);
       if (!node) return false;
-      steps.appendChild(node);
+      if (!node.isConnected) steps.appendChild(node);
+      Workspace.record({type:"visual", spec});
+      Workspace.diagram(node, spec.title || ({annotations:"Annotated photo", clues:"Scene evidence", triangulation:"Location diagram"})[spec.type]);
       scrollChatToBottom();
-      record({ type: "visual", spec });
       return true;
-    },
-
-    /** A handoff card from a stored trace: already answered, or abandoned by a reload. */
-    showManualRecord(ev) {
-      const card = document.createElement("div");
-      card.className = "manual-request resolved";
-      const a = ev.answer;
-      card.innerHTML = manualCardHead(ev.req) +
-        `<div class="manual-answer">${a && a.text
-          ? `<strong>You pasted:</strong><div class="manual-answer-text">${escapeHtml(a.text)}</div>`
-          : a && a.skipped ? "Skipped." : "Not answered — the page was reloaded while this was waiting."}</div>`;
-      steps.appendChild(card);
     },
 
     /**
@@ -1193,9 +1245,7 @@ function createTraceBubble(kind = "lookup", opts = {}) {
      */
     requestManual(req) {
       progress.waiting(true);
-      // The card is recorded with its answer filled in when the user gives one,
-      // so a reload shows what was pasted rather than an empty box.
-      const recorded = entry ? recordTraceEvent(entry, { type: "manual", req, answer: null }) : null;
+      Workspace.record({type:"manual", text:req.why});
       return new Promise(resolve => {
         const card = document.createElement("div");
         card.className = "manual-request";
@@ -1217,10 +1267,6 @@ function createTraceBubble(kind = "lookup", opts = {}) {
         skip.textContent = "Skip this";
 
         const done = value => {
-          if (recorded) {
-            recorded.answer = value.skipped ? { skipped: true } : { text: String(value.text || "").slice(0, CASE_LIMITS.text) };
-            scheduleCaseSave();
-          }
           openCards.delete(close);
           ta.disabled = submit.disabled = skip.disabled = true;
           card.classList.add("resolved");
@@ -1247,10 +1293,11 @@ function createTraceBubble(kind = "lookup", opts = {}) {
         ta.focus();
       });
     },
-    finish() {
+    finish(ok = true) {
+      if (!ok && outcome === "done") outcome = "error";
+      Workspace.record({type:"finish", ok, outcome});
       progress.finish(outcome);
       scrollChatToBottom();
-      if (entry) finishTraceEntry(entry, outcome);
     }
   };
 }
@@ -1413,7 +1460,7 @@ const PLAN_INK = {
  * abstract grid underneath is the fallback, which is what a static deployment
  * with no /api/tile gets.
  */
-function renderTriangulation({ anchors, camera, caption, basemap }) {
+function renderTriangulation({ anchors, camera, caption, basemap }, replay = false) {
   const layer = basemap === "street" ? "street" : "satellite";
   const cam = camera && typeof camera.lat === "number" ? { ...camera, name: "Camera station" } : null;
 
@@ -1467,7 +1514,7 @@ function renderTriangulation({ anchors, camera, caption, basemap }) {
   };
 
   /* --- imagery mosaic --- */
-  const tilesAvailable = typeof Proxy?.hasBasemap === "function" && Proxy.hasBasemap(layer);
+  const tilesAvailable = !replay && typeof Proxy?.hasBasemap === "function" && Proxy.hasBasemap(layer);
   let tiles = "";
   if (tilesAvailable) {
     const tx0 = Math.floor(x0 / TILE_PX), tx1 = Math.floor((x0 + halfW * 2) / TILE_PX);
@@ -1699,7 +1746,7 @@ function renderTriangulation({ anchors, camera, caption, basemap }) {
         typeof cam.bearing === "number" ? ` · looking ${fmtDeg(cam.bearing)}` : ""}</div>`
       : `<div class="plan-coords plan-coords-warn">No camera station supplied — the plan shows located features only.</div>`}`;
 
-  hydratePlan(el, { bounds, z, k, x0, y0, mPerPx, tilesAvailable });
+  hydratePlan(el, { bounds, z, k, x0, y0, mPerPx, tilesAvailable, replay });
   return el;
 }
 
@@ -1707,11 +1754,16 @@ function renderTriangulation({ anchors, camera, caption, basemap }) {
  * Everything that can't be drawn synchronously: notice when the imagery fails
  * to load, and trace the OSM footprints over it once Overpass answers.
  */
-function hydratePlan(el, { bounds, z, k, x0, y0, mPerPx, tilesAvailable }) {
+function hydratePlan(el, { bounds, z, k, x0, y0, mPerPx, tilesAvailable, replay }) {
   const svg = el.querySelector(".plan-svg");
 
   el.querySelector(".plan-zoom").addEventListener("click", () =>
     el.classList.contains("plan-big") ? closePlanLightbox(el) : openPlanLightbox(el));
+
+  if (replay) {
+    notePlan(el, "Saved geometry. Map tiles and street overlays stay offline when reopening a case.");
+    return;
+  }
 
   if (tilesAvailable) {
     const imgs = [...el.querySelectorAll(".plan-tile")];
@@ -1811,7 +1863,9 @@ function truncate(s, n) {
 }
 
 let msgCounter = 0;
-function pushUserMessage(text, images = [], { record = true } = {}) {
+function pushUserMessage(text, images = []) {
+  Workspace.chat();
+  Workspace.record({type:"user", text, images:images.map(({data,media_type,name,metadata})=>({data,media_type,name,metadata}))});
   const div = document.createElement("div");
   div.className = "msg msg-user";
   const list = Array.isArray(images) ? images : [images];
@@ -1835,10 +1889,10 @@ function pushUserMessage(text, images = [], { record = true } = {}) {
   div.appendChild(p);
   els.chatMessages.appendChild(div);
   scrollChatToBottom();
-  if (record) recordUserMessage(text, list);
 }
 
-function pushBotMessage(text, toolCards = [], loading = false, { record = true } = {}) {
+function pushBotMessage(text, toolCards = [], loading = false) {
+  if (!loading) Workspace.record({type:"bot",text});
   const id = `msg-${++msgCounter}`;
   const wrap = document.createElement("div");
   wrap.className = "msg msg-bot" + (loading ? " loading" : "");
@@ -1846,18 +1900,16 @@ function pushBotMessage(text, toolCards = [], loading = false, { record = true }
   wrap.innerHTML = renderBotBubble(text, toolCards);
   els.chatMessages.appendChild(wrap);
   scrollChatToBottom();
-  // A loading bubble is recorded when replaceMessage gives it its final text.
-  if (record && !loading) recordBotMessage(text, toolCards);
   return id;
 }
 
 function replaceMessage(id, text, toolCards = []) {
+  Workspace.record({type:"bot", text});
   const el = document.getElementById(id);
   if (!el) return;
   el.classList.remove("loading");
   el.innerHTML = renderBotBubble(text, toolCards);
   scrollChatToBottom();
-  recordBotMessage(text, toolCards);
 }
 
 function renderBotBubble(text, toolCards) {
@@ -1876,6 +1928,7 @@ function replaceMessageRaw(id, html) {
   if (!el) return;
   el.classList.remove("loading");
   el.innerHTML = html;
+  Workspace.record({type:"bot", text:el.innerText});
   scrollChatToBottom();
 }
 
@@ -1964,124 +2017,33 @@ function escapeHtml(str) {
   return String(str ?? "").replace(/[&<>"']/g, c => HTML_ESCAPES[c]);
 }
 
-/* ---------------- Case: recording, persistence, case files, notes ---------------- */
+/* ---------------- Case: notes, evidence, autosave and case files ---------------- */
 
 /*
- * Everything the page shows about an investigation is recorded into state.case
- * as it is drawn, in the shapes casefile.js validates, so that the record can be
- * saved to IndexedDB, written out as a file, and drawn again later without
- * re-running anything. The agent history and the entity log are not copied —
- * they are the live objects the agent appends to, serialised at save time.
+ * Workspace (workspace.js) owns the case: its journal of everything shown, the
+ * replay that redraws it, and the library of named copies under Cases. This
+ * section adds what that does not do on its own:
+ *  - the open case survives a reload (autosaved to IndexedDB, see CaseStore);
+ *  - it can travel as a .json case file, which is validated as untrusted input;
+ *  - the user's notes reach the agent, and go into the report;
+ *  - one entity log spans the whole case, so connections reach across turns.
  */
-
-function blankCase() {
-  const now = new Date().toISOString();
-  return { id: newCaseId(), title: "", titleAuto: true, created: now, updated: now, build: null,
-    notes: "", notesSent: "", transcript: [] };
-}
 
 function caseEntityLog() {
   if (!state.entityLog && typeof makeEntityLog === "function") state.entityLog = makeEntityLog();
   return state.entityLog;
 }
 
-function caseIsEmpty() {
-  return !state.case.transcript.length && !state.case.notes.trim() && !state.agentHistory.length;
-}
-
-function caseAppend(raw) {
-  if (!state.case) return null;
-  const entry = cleanEntry(raw);
-  if (!entry) return null;
-  state.case.transcript.push(entry);
+/** Clears what this section keeps for a case; called with Workspace's New case. */
+function resetCaseExtras() {
+  state.entityLog = null;
+  state.case = { notes: "", notesSent: "" };
+  if (els.caseNotesInput) els.caseNotesInput.value = "";
+  renderNotesBtn();
   scheduleCaseSave();
-  return entry;
 }
 
-function recordUserMessage(text, images) {
-  const shots = images.filter(i => i && i.data);
-  const entry = caseAppend({ kind: "user", text, images: shots.map(i => ({ name: i.name, thumb: "" })) });
-  if (!entry) return;
-  // The first task names the case, until the user types a name of their own.
-  if (state.case.titleAuto && !state.case.title) {
-    state.case.title = shots.length && /^\(investigate/.test(text)
-      ? `Image investigation — ${shots[0].name}`.slice(0, 80)
-      : truncate(text.split("\n")[0], 80);
-    renderCaseMeta();
-  }
-  /*
-   * The transcript keeps a small JPEG of each attachment rather than the
-   * original: the original is already in the agent history, which is what the
-   * model needs, and a second full copy would double the size of every case.
-   * Annotation boxes are fractions of the frame, so they land correctly on the
-   * thumbnail too.
-   */
-  shots.forEach((img, i) => {
-    const url = img.url || `data:${img.media_type};base64,${img.data}`;
-    // An image the canvas cannot scale is kept as it is, when it is small enough.
-    makeThumb(url).then(t => {
-      entry.images[i].thumb = t || safeThumb(url);
-      scheduleCaseSave();
-    });
-  });
-}
-
-function recordBotMessage(text, toolCards = []) {
-  caseAppend({ kind: "bot", text, tools: toolCards.map(t => ({ name: t.name, url: t.url, icon: t.categoryIcon || "" })) });
-}
-
-/** Scales an image down to a JPEG data: URL no wider or taller than `max`. */
-function makeThumb(url, max = 480) {
-  return new Promise(resolve => {
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
-        const c = document.createElement("canvas");
-        c.width = Math.max(1, Math.round(img.naturalWidth * k));
-        c.height = Math.max(1, Math.round(img.naturalHeight * k));
-        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-        resolve(c.toDataURL("image/jpeg", 0.8));
-      } catch { resolve(""); }
-    };
-    img.onerror = () => resolve("");
-    img.src = url;
-  });
-}
-
-function startTraceEntry(kind, task) {
-  return caseAppend({ kind: "trace", runKind: kind, task: task || "", status: "running",
-    started: Date.now(), ended: null, steps: 1, cost: null, events: [] });
-}
-
-/**
- * Records one trace event in its stored shape and returns the stored copy.
- * Progress ticks only move the step count, and only the latest evidence board
- * is kept — the bubble shows one board, and each is a superset of the last.
- */
-function recordTraceEvent(entry, ev) {
-  if (!entry) return null;
-  if (ev.type === "progress") { entry.steps = Math.max(entry.steps, (ev.step || 0) + 1); return null; }
-  if (ev.type === "done") return null;
-  if (ev.type === "usage" && ev.running != null) entry.cost = ev.running;
-  if (ev.type === "entities") entry.events = entry.events.filter(e => e.type !== "entities");
-  const shaped = ev.type === "tool_result"
-    ? { ...ev, text: typeof ev.text === "string" ? ev.text : String(ev.text ?? ""), imageCount: ev.images?.length || 0 }
-    : ev;
-  const clean = cleanTraceEvent(shaped);
-  if (!clean || entry.events.length >= CASE_LIMITS.events) return null;
-  entry.events.push(clean);
-  scheduleCaseSave();
-  return clean;
-}
-
-function finishTraceEntry(entry, outcome) {
-  entry.status = outcome;
-  entry.ended = Date.now();
-  saveCaseNow();
-}
-
-/** Board groups, rebuilt from the entity list the way snapshot() builds them. */
+/** Board groups, rebuilt from the entity list the way snapshot() builds them (a saved board keeps none). */
 function groupBoardEntities(entities) {
   const groups = [];
   const sorted = [...(entities || [])].sort((a, b) => b.sources.length - a.sources.length || a.first - b.first);
@@ -2115,23 +2077,36 @@ function withCaseNotes(task) {
   return `${NOTES_LABEL}${updated}:\n${notes}\n--- end of case notes ---\n\n${task}`;
 }
 
-/* ---- saving ---- */
+function renderNotesBtn() {
+  if (els.notesBtn) els.notesBtn.classList.toggle("has-notes", !!state.case?.notes.trim());
+}
+
+/* ---- the open case as data ---- */
 
 function serializeCase() {
-  const c = state.case;
-  c.updated = new Date().toISOString();
-  c.build = (typeof Proxy !== "undefined" && Proxy.build) || c.build || null;
   return {
     kind: CASE_KIND, version: CASE_VERSION,
-    id: c.id, title: c.title, titleAuto: c.titleAuto, created: c.created, updated: c.updated, build: c.build,
-    notes: c.notes, notesSent: c.notesSent,
-    history: state.agentHistory,
-    transcript: c.transcript,
+    ...Workspace.snapshot(),
+    build: (typeof Proxy !== "undefined" && Proxy.build) || null,
+    notes: state.case.notes, notesSent: state.case.notesSent,
     // Explicitly, not via JSON: IndexedDB stores by structured clone, which
     // would choke on the log's methods and never calls toJSON.
     entities: state.entityLog ? state.entityLog.toJSON() : null
   };
 }
+
+const caseIsEmpty = () => Workspace.isEmpty() && !state.case.notes.trim() && !state.agentHistory.length;
+
+/** Makes a validated case the open one: replays its journal and restores notes and evidence. */
+function applyCase(c) {
+  Workspace.restore({ title: c.title, engine: c.engine, history: c.history, rows: c.rows });
+  state.case = { notes: c.notes, notesSent: c.notesSent };
+  state.entityLog = c.entities && typeof makeEntityLog === "function" ? makeEntityLog().fromJSON(c.entities) : null;
+  els.caseNotesInput.value = c.notes;
+  renderNotesBtn();
+}
+
+/* ---- autosave ---- */
 
 let caseSaveTimer = null, caseSaving = null, caseDirty = false;
 
@@ -2145,6 +2120,7 @@ function scheduleCaseSave() {
 
 async function saveCaseNow() {
   clearTimeout(caseSaveTimer);
+  caseSaveTimer = null;
   if (!state.caseReady) return;
   if (CaseStore.available === false) { setSaveState("off"); return; }
   // One write at a time; a request during a write runs once it lands.
@@ -2159,237 +2135,127 @@ async function saveCaseNow() {
   if (caseDirty) { caseDirty = false; return saveCaseNow(); }
 }
 
-function setSaveState(s) {
+function setSaveState(st) {
   if (!els.caseSaveState) return;
   const map = {
-    saved: ["Saved ✓", "Saved in this browser — it will be here after a reload."],
+    saved: ["Saved ✓", "Kept in this browser — the open case will be here after a reload."],
     saving: ["Saving…", "Saving to this browser…"],
-    error: ["Not saved", "The last save to this browser failed (storage full?). Save a case file to keep a copy."],
+    error: ["Not saved", "The last save to this browser failed (storage full?). Save a case file under Cases to keep a copy."],
     off: ["Not saved", "This browser is not allowing storage (private window or blocked site data), so the case " +
-      "lasts only until the page is closed or reloaded. Save a case file to keep it."]
+      "lasts only until the page is closed or reloaded. Save a case file under Cases to keep it."]
   };
-  const [text, title] = map[s] || map.saved;
-  els.caseSaveState.textContent = text;
+  const [text, title] = map[st] || map.saved;
+  els.caseSaveState.textContent = caseIsEmpty() && st === "saved" ? "" : text;
   els.caseSaveState.title = title;
-  els.caseSaveState.dataset.state = s;
-  if (els.caseMenuNote) {
-    els.caseMenuNote.textContent = s === "off"
-      ? "Saving is off: this browser isn't allowing storage, so a reload loses the case. Save a case file to keep it."
-      : "Kept in this browser on this device, so it survives a reload. A case file keeps it anywhere.";
-  }
+  els.caseSaveState.dataset.state = st;
 }
 
-/* ---- restoring ---- */
-
 async function initCase() {
-  state.case = blankCase();
   let stored = null;
   try { stored = await CaseStore.load(); } catch { stored = null; }
   if (stored) {
     try {
+      await state.ready;   // the engine and the proxy probe decide whether it resumes or opens for viewing
       applyCase(sanitizeCase(stored));
     } catch (err) {
-      pushBotMessage(`The case saved in this browser could not be restored (${err.message}). Starting a new one.`,
-        [], false, { record: false });
-      state.case = blankCase();
+      pushBotMessage(`The case saved in this browser could not be restored (${err.message}). Starting a new one.`, []);
+      Workspace.reset();
     }
   }
   state.caseReady = true;
-  renderCaseMeta();
   setSaveState(CaseStore.available === false ? "off" : "saved");
-  // A run that was going when the page closed was just marked interrupted;
-  // store that, so a second reload does not find it "running" again.
+  // Store the restored case again, so a run marked interrupted on the way in is
+  // not found "running" by the next reload.
   if (stored) saveCaseNow();
 }
 
-/** Removes every transcript bubble, keeping the welcome. */
-function clearTranscriptDom() {
-  [...els.chatMessages.children].forEach(n => { if (!n.dataset.keep) n.remove(); });
+/* ---- case files ---- */
+
+function refuseWhileRunning() {
+  if (!state.run && !state.running && !state.sending) return false;
+  window.alert("An investigation is running. Stop it (or let it finish) before opening a case.");
+  return true;
 }
 
-/**
- * Makes a validated case the current one: redraws its transcript and restores
- * the agent history, entity log and notes, so "continue" and follow-ups pick
- * up exactly where it left off.
- */
-function applyCase(c) {
-  clearTranscriptDom();
-  // A run still marked running was cut off by a reload (or saved mid-run into a
-  // file). Its history was already repaired by sanitizeCase; the trace is
-  // marked so it reads as interrupted rather than finished.
-  for (const e of c.transcript) {
-    if (e.kind === "trace" && e.status === "running") {
-      e.status = "interrupted";
-      e.events.push({ type: "interrupted" });
-    }
-  }
-  state.case = { id: c.id, title: c.title, titleAuto: c.titleAuto, created: c.created, updated: c.updated,
-    build: c.build, notes: c.notes, notesSent: c.notesSent, transcript: c.transcript };
-  state.agentHistory = c.history;
-  state.entityLog = c.entities && typeof makeEntityLog === "function" ? makeEntityLog().fromJSON(c.entities) : null;
-  state.sentImages = [];
-  replayTranscript(c.transcript);
-  els.caseNotesInput.value = c.notes;
-  renderCaseMeta();
+function saveCaseFile() {
+  const c = serializeCase();
+  downloadText(caseFileName(c.title || "case", "json"), JSON.stringify(c), "application/json");
 }
 
-function replayTranscript(list) {
-  for (const e of list) {
-    if (e.kind === "user") {
-      const imgs = e.images.filter(i => i.thumb).map(i => ({ name: i.name, url: i.thumb }));
-      pushUserMessage(e.text, imgs, { record: false });
-      // annotate_image draws over the images of the turn they were sent with.
-      if (imgs.length) state.sentImages = imgs;
-    } else if (e.kind === "bot") {
-      pushBotMessage(e.text, e.tools.map(t => ({ name: t.name, url: t.url, categoryIcon: t.icon })), false, { record: false });
-    } else if (e.kind === "live") {
-      const id = pushBotMessage("", [], true, { record: false });
-      replaceMessageRaw(id, renderLiveBubble(e.results));
-    } else if (e.kind === "trace") {
-      const trace = createTraceBubble(e.runKind, { replay: e });
-      for (const ev of e.events) {
-        if (ev.type === "visual") trace.showVisual(ev.spec);
-        else if (ev.type === "manual") trace.showManualRecord(ev);
-        else trace.push(ev);
-      }
-    }
-  }
-  scrollChatToBottom();
-}
-
-/* ---- the case bar ---- */
-
-function renderCaseMeta() {
-  if (document.activeElement !== els.caseTitle) els.caseTitle.value = state.case?.title || "";
-  const hasNotes = !!state.case?.notes.trim();
-  els.notesBtn.classList.toggle("has-notes", hasNotes);
-}
-
-function toggleCaseMenu(open) {
-  const show = open ?? els.caseMenu.hidden;
-  els.caseMenu.hidden = !show;
-  els.caseBtn.setAttribute("aria-expanded", String(show));
-}
-
-function toggleNotes(open) {
-  const show = open ?? els.caseNotes.hidden;
-  els.caseNotes.hidden = !show;
-  els.notesBtn.setAttribute("aria-expanded", String(show));
-  if (show) els.caseNotesInput.focus();
+async function openCaseFile(file) {
+  if (refuseWhileRunning()) return;
+  const fail = msg => window.alert(`Couldn't open ${file.name}: ${msg}`);
+  if (file.size > CASE_LIMITS.fileBytes) return fail(`it is ${(file.size / 1048576).toFixed(0)} MB, over the limit for a case file.`);
+  let c;
+  try { c = parseCaseFile(await file.text()); } catch (err) { return fail(err.message); }
+  const d = describeCase(c, file.size);
+  if (!window.confirm(
+    `Open the case "${d.title}"?\n\n${d.runs} run${d.runs === 1 ? "" : "s"} · ${d.size}\n\n` +
+    `This replaces the open case on this page. Only open case files you trust — what is in them is sent ` +
+    `to the model with your next message.`)) return;
+  applyCase(c);
+  await saveCaseNow();
 }
 
 function wireCase() {
-  els.caseTitle.addEventListener("input", () => {
-    if (!state.case) return;
-    state.case.title = els.caseTitle.value.slice(0, 200);
-    // Clearing the name hands naming back to the first task.
-    state.case.titleAuto = !state.case.title.trim();
-    scheduleCaseSave();
+  els.notesBtn = document.getElementById("notesBtn");
+  els.caseNotes = document.getElementById("caseNotes");
+  els.caseNotesInput = document.getElementById("caseNotesInput");
+  els.caseSaveState = document.getElementById("caseSaveState");
+  els.caseFileInput = document.getElementById("caseFileInput");
+
+  els.notesBtn.addEventListener("click", () => {
+    const show = els.caseNotes.hidden;
+    els.caseNotes.hidden = !show;
+    els.notesBtn.setAttribute("aria-expanded", String(show));
+    if (show) els.caseNotesInput.focus();
   });
   els.caseNotesInput.addEventListener("input", () => {
-    if (!state.case) return;
     state.case.notes = els.caseNotesInput.value.slice(0, CASE_LIMITS.notes);
-    renderCaseMeta();
+    renderNotesBtn();
     scheduleCaseSave();
   });
-  els.notesBtn.addEventListener("click", () => toggleNotes());
-  els.caseBtn.addEventListener("click", e => { e.stopPropagation(); toggleCaseMenu(); });
-  document.addEventListener("click", e => {
-    if (!els.caseMenu.hidden && !els.caseMenu.contains(e.target)) toggleCaseMenu(false);
-  });
-  document.addEventListener("keydown", e => {
-    if (e.key === "Escape" && !els.caseMenu.hidden) { toggleCaseMenu(false); els.caseBtn.focus(); }
-  });
-  els.caseMenu.addEventListener("click", e => {
-    const action = e.target.closest("[data-case]")?.dataset.case;
-    if (!action) return;
-    toggleCaseMenu(false);
-    if (action === "save") saveCaseFile();
-    else if (action === "export") exportCaseReport();
-    else if (action === "open") { if (refuseWhileRunning()) return; els.caseFileInput.click(); }
-    else if (action === "new") newCase();
+  document.getElementById("saveCaseFile").addEventListener("click", saveCaseFile);
+  document.getElementById("openCaseFile").addEventListener("click", () => {
+    if (!refuseWhileRunning()) els.caseFileInput.click();
   });
   els.caseFileInput.addEventListener("change", () => {
     const file = els.caseFileInput.files?.[0];
     els.caseFileInput.value = "";
     if (file) openCaseFile(file);
   });
+
+  Workspace.onChange(scheduleCaseSave);
+  Workspace.reportExtras(() => caseReportSections(state.case.notes,
+    state.entityLog ? state.entityLog.snapshot(500) : null));
+
   // The debounce can leave the last second of a run unsaved; a page being
   // hidden or closed is the last chance to write it.
   const flush = () => { if (caseSaveTimer) saveCaseNow(); };
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(); });
   window.addEventListener("pagehide", flush);
-  renderCaseMeta();
-}
-
-function refuseWhileRunning() {
-  if (!state.run && !state.sending) return false;
-  window.alert("An investigation is running. Stop it (or let it finish) before opening or starting a case.");
-  return true;
-}
-
-function saveCaseFile() {
-  if (!state.case) return;
-  const text = JSON.stringify(serializeCase());
-  downloadText(caseFileName(state.case.title, "json"), text, "application/json");
-  saveCaseNow();
-}
-
-function exportCaseReport() {
-  if (!state.case) return;
-  serializeCase();   // stamps updated/build
-  const board = state.entityLog ? state.entityLog.snapshot(500) : null;
-  downloadText(caseFileName(state.case.title, "md"), buildCaseReport(state.case, board), "text/markdown");
-}
-
-/** Offers to keep the current case as a file before it is replaced. */
-function offerSaveFirst() {
-  if (!caseIsEmpty() && window.confirm("Save the current case to a file first?\n\nOK saves it, Cancel continues without saving.")) {
-    saveCaseFile();
-  }
-}
-
-async function openCaseFile(file) {
-  if (refuseWhileRunning()) return;
-  const fail = msg => pushBotMessage(`Couldn't open **${file.name}**: ${msg}`, [], false, { record: false });
-  if (file.size > CASE_LIMITS.fileBytes) return fail(`it is ${(file.size / 1048576).toFixed(0)} MB, over the limit for a case file.`);
-  let c;
-  try { c = parseCaseFile(await file.text()); } catch (err) { return fail(err.message); }
-  const d = describeCase(c, file.size);
-  const ok = window.confirm(
-    `Open the case "${d.title}"?\n\n${d.runs} run${d.runs === 1 ? "" : "s"} · ${d.size} · last updated ${d.updated}\n\n` +
-    `This replaces the current case on this page. Only open case files you trust — what is in them is sent ` +
-    `to the model with your next message.`);
-  if (!ok) return;
-  offerSaveFirst();
-  applyCase(c);
-  await saveCaseNow();
-  pushBotMessage(`Opened the case **${state.case.title || "Untitled case"}** from ${file.name}. Say **continue** ` +
-    `or ask a follow-up to pick it up.`, [], false, { record: false });
-}
-
-async function newCase() {
-  if (refuseWhileRunning()) return;
-  if (!window.confirm("Start a new case?\n\nThis clears the conversation, evidence board and notes from this page " +
-    "and from this browser's storage.")) return;
-  offerSaveFirst();
-  clearTranscriptDom();
-  state.case = blankCase();
-  state.agentHistory = [];
-  state.entityLog = null;
-  state.sentImages = [];
-  clearAttachment();
-  els.caseNotesInput.value = "";
-  renderCaseMeta();
-  clearTimeout(caseSaveTimer);
-  await CaseStore.clear();
-  setSaveState(CaseStore.available === false ? "off" : "saved");
 }
 
 /* ---------------- Settings / AI mode ---------------- */
 
+function aiEnabled() {
+  if (state.engine === "ollama") return !!state.ollama;
+  return state.engine === "chatgpt" ? Proxy.localChat : state.engine === "claude" && !!state.apiKey;
+}
+
 function wireSettings() {
+  const engine = document.getElementById("engineSelect");
+  function showEngine() {
+    document.getElementById("ollamaFields").hidden = engine.value !== "ollama";
+    document.getElementById("chatgptNote").hidden = engine.value !== "chatgpt";
+    document.getElementById("claudeFields").hidden = engine.value !== "claude";
+  }
+  engine.addEventListener("change", showEngine);
   els.settingsBtn.addEventListener("click", () => {
+    engine.value = state.engine;
+    document.getElementById("ollamaName").value = state.ollama;
+    document.getElementById("autoScene").checked = state.autoScene;
+    showEngine();
     els.apiKeyInput.value = state.apiKey;
     els.modelSelect.value = state.model;
     els.routingSelect.value = state.routing;
@@ -2403,12 +2269,30 @@ function wireSettings() {
     if (e.target === els.settingsModal) els.settingsModal.classList.remove("open");
   });
   els.saveSettings.addEventListener("click", () => {
+    const ollama = document.getElementById("ollamaName").value.trim();
+    if (engine.value === "ollama" && !ollama) {
+      document.getElementById("ollamaInfo").textContent = "Choose an installed local model first.";
+      return;
+    }
+    state.ollama = ollama;
+    awarePrefs.setItem("aware_ollama", ollama);
+    if (engine.value !== state.engine) {
+      Tables.clear();
+      state.agentHistory = [];
+      state.sentImages = [];
+      setInvestigationMetadata([]);
+      Workspace.detachCase();
+    }
+    state.autoScene = document.getElementById("autoScene").checked;
+    awarePrefs.setItem("aware_auto_scene", state.autoScene ? "on" : "off");
+    state.engine = engine.value;
+    awarePrefs.setItem("aware_engine", state.engine);
     state.apiKey = els.apiKeyInput.value.trim();
     state.model = els.modelSelect.value;
     state.routing = els.routingSelect.value === "on" ? "on" : "off";
-    localStorage.setItem("aware_api_key", state.apiKey);
-    localStorage.setItem("aware_model", state.model);
-    localStorage.setItem("aware_routing", state.routing);
+    awarePrefs.setItem("aware_api_key", state.apiKey);
+    awarePrefs.setItem("aware_model", state.model);
+    awarePrefs.setItem("aware_routing", state.routing);
 
     const liveKeys = {};
     for (const [name, input] of Object.entries(els.liveKeyInputs)) {
@@ -2416,24 +2300,25 @@ function wireSettings() {
       if (val) liveKeys[name] = val;
     }
     state.liveKeys = liveKeys;
-    localStorage.setItem("aware_live_keys", JSON.stringify(liveKeys));
+    awarePrefs.setItem("aware_live_keys", JSON.stringify(liveKeys));
 
     els.settingsModal.classList.remove("open");
     updateModeBadge();
     const addedLive = Object.keys(liveKeys).length;
     pushBotMessage(
-      (state.apiKey
-        ? `AI mode enabled with **${state.model}**. I'll now answer with free-form reasoning grounded in the tool directory.`
-        : "AI mode disabled. Back to local keyword matching.") +
+      (state.engine === "chatgpt"
+        ? (Proxy.localChat ? "Using **ChatGPT** through local Codex." : "ChatGPT selected. Start Aware with **npm run local** on your computer.")
+        : state.engine === "ollama" ? "Using Ollama on this computer."
+        : aiEnabled() ? `Using Claude with **${state.model}**.` : "Using local directory and lookups.") +
         (addedLive > 0 ? ` ${addedLive} live-lookup key(s) saved.` : ""),
-      [], false, { record: false }
+      []
     );
   });
   els.clearSettings.addEventListener("click", () => {
     state.apiKey = "";
     state.liveKeys = {};
-    localStorage.removeItem("aware_api_key");
-    localStorage.removeItem("aware_live_keys");
+    awarePrefs.removeItem("aware_api_key");
+    awarePrefs.removeItem("aware_live_keys");
     els.apiKeyInput.value = "";
     for (const input of Object.values(els.liveKeyInputs)) input.value = "";
     updateModeBadge();
@@ -2445,7 +2330,7 @@ function wireSettings() {
 const WORKER_MODEL = "claude-haiku-4-5";
 
 const FONT_STEPS = [13, 14, 16, 18, 20, 22];
-const CHAT_WIDTHS = { normal: "460px", wide: "40vw" };
+
 
 /**
  * Text size and chat width, persisted per browser. Both drive CSS variables so
@@ -2454,35 +2339,31 @@ const CHAT_WIDTHS = { normal: "460px", wide: "40vw" };
 function applyChatPrefs() {
   const root = document.documentElement;
   root.style.setProperty("--chat-fs", `${FONT_STEPS[state.fontStep]}px`);
-  root.style.setProperty("--chat-w", CHAT_WIDTHS[state.chatWidth] || CHAT_WIDTHS.normal);
+
   if (els.fontDown) els.fontDown.disabled = state.fontStep === 0;
   if (els.fontUp) els.fontUp.disabled = state.fontStep === FONT_STEPS.length - 1;
-  if (els.widenChat) els.widenChat.classList.toggle("active", state.chatWidth === "wide");
+
 }
 
 function wireChatPrefs() {
   const step = delta => {
     state.fontStep = Math.min(FONT_STEPS.length - 1, Math.max(0, state.fontStep + delta));
-    localStorage.setItem("aware_font_step", String(state.fontStep));
+    awarePrefs.setItem("aware_font_step", String(state.fontStep));
     applyChatPrefs();
   };
   els.fontDown.addEventListener("click", () => step(-1));
   els.fontUp.addEventListener("click", () => step(1));
-  els.widenChat.addEventListener("click", () => {
-    state.chatWidth = state.chatWidth === "wide" ? "normal" : "wide";
-    localStorage.setItem("aware_chat_width", state.chatWidth);
-    applyChatPrefs();
-    // The sticky toolbar's height depends on how the pills wrap, which changes
-    // with the directory column's new width.
-    syncToolbarOffset();
-  });
   applyChatPrefs();
 }
 
 function updateModeBadge() {
-  const base = state.apiKey ? `AI mode · ${state.model}` : "Local mode";
-  els.modeBadge.textContent = Proxy.available ? `${base} · proxy` : base;
-  els.modeBadge.classList.toggle("ai-on", !!state.apiKey);
+  document.getElementById("depthBar").hidden = !["chatgpt","ollama"].includes(state.engine);
+  const base = state.engine === "chatgpt"
+    ? (Proxy.localChat ? "ChatGPT · Subscription" : "ChatGPT · Local server required")
+    : state.engine === "ollama" ? "Ollama · Local" : aiEnabled() ? `AI mode · ${state.model}` : "Local mode";
+  els.modeBadge.textContent = base;
+  els.modeBadge.dataset.short = base.split(" · ")[0];
+  els.modeBadge.classList.toggle("ai-on", aiEnabled());
   els.modeBadge.title = (Proxy.available
     ? "Served by server.js — lookups run server-side, so CORS-blocked sources work"
     : "Static hosting — only CORS-friendly sources can be queried from the browser")

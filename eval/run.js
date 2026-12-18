@@ -259,6 +259,9 @@ async function pageRun(args) {
   };
   try {
     await runInvestigation({
+      // The harness measures the Claude path: it is the one with a cost meter
+      // and the one --stub replaces (callClaude). The page defaults to ChatGPT.
+      engine: "claude",
       apiKey: args.apiKey,
       model: args.model,
       workerModel: args.worker,

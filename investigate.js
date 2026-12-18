@@ -87,6 +87,9 @@ const AGENT_SCRIPTS = [
   "assets/js/entities.js",
   "assets/js/proxy.js",
   "assets/js/tools/geo.js",
+  "assets/js/tools/datasets.js",
+  "assets/js/tools/review.js",
+  "assets/js/tools/scene.js",
   "assets/js/tools/image.js",
   "assets/js/tools/metadata.js",
   "assets/js/tools/visual.js",
@@ -577,6 +580,11 @@ function createInvestigator({ root, port, env = process.env }) {
 
     const history = [];
     const common = {
+      // The page now defaults to ChatGPT through a local Codex; a server run is
+      // paid for with the server's own Claude key, so it always names Claude.
+      engine: "claude",
+      // Scene mode narrows the tools for an attached photo; Discord runs carry none.
+      autoScene: false,
       apiKey: env.ANTHROPIC_API_KEY || "test",
       model,
       workerModel: workerModel && workerModel !== model ? workerModel : null,

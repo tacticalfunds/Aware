@@ -72,6 +72,7 @@ const Proxy = {
    */
   base: "",
   available: false,
+  localChat: false,
   sources: {},
   basemaps: [],
   build: null,
@@ -83,6 +84,7 @@ const Proxy = {
       if (!res.ok) return false;
       const data = await res.json();
       this.available = !!data.proxy;
+      this.localChat = !!data.localChat;
       this.sources = data.sources || {};
       this.basemaps = data.basemaps || [];
       this.build = data.build || null;

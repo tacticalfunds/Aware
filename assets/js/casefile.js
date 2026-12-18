@@ -16,7 +16,12 @@
  */
 
 const CASE_KIND = "aware-case";
-const CASE_VERSION = 1;
+/*
+ * Version 2 holds the Workspace journal (workspace.js), which replays a case
+ * through the same renderers a live run uses. Version 1 was a transcript format
+ * used only before the two case systems were merged, and is not read.
+ */
+const CASE_VERSION = 2;
 
 /*
  * Caps. A file over the byte cap is refused before it is parsed; the others
@@ -271,12 +276,13 @@ function cleanCost(c) {
 
 function cleanVisual(s) {
   if (!cObj(s)) return null;
+  const title = cStr(s.title, 200);
   if (s.type === "annotations") {
     const regions = cArr(s.regions, 12).filter(cObj).map(r => ({
       label: cStr(r.label, 200), note: cStr(r.note, 500), category: cStr(r.category, 20) || "other",
       x: cNum(r.x, 0), y: cNum(r.y, 0), w: cNum(r.w, 0.01), h: cNum(r.h, 0.01)
     }));
-    return regions.length ? { type: "annotations", regions, image: Math.round(cNum(s.image, 1)) } : null;
+    return regions.length ? { type: "annotations", regions, image: Math.round(cNum(s.image, 1)), title } : null;
   }
   if (s.type === "triangulation") {
     const anchors = cArr(s.anchors, 8).filter(a => cObj(a) && cNum(a.lat) !== null && cNum(a.lon) !== null)
@@ -289,27 +295,25 @@ function cleanVisual(s) {
       ...(cNum(c.fov) !== null ? { fov: c.fov } : {}),
       ...(cNum(c.uncertainty_m) !== null ? { uncertainty_m: c.uncertainty_m } : {})
     } : null;
-    return { type: "triangulation", anchors, camera, caption: cStr(s.caption, 500), basemap: s.basemap === "street" ? "street" : "satellite" };
+    return { type: "triangulation", anchors, camera, caption: cStr(s.caption, 500),
+      basemap: s.basemap === "street" ? "street" : "satellite", title };
+  }
+  if (s.type === "clues") {
+    const rows = cArr(s.rows, 60).filter(cObj).map(r => ({
+      label: cStr(r.label, 200), observation: cStr(r.observation, 1000),
+      interpretation: cStr(r.interpretation, 1000), check: cStr(r.check, 1000)
+    }));
+    return rows.length ? { type: "clues", image: Math.round(cNum(s.image, 1)), rows, title } : null;
+  }
+  if (s.type === "crop") {
+    // Drawn as an <img src="data:image/jpeg;base64,…">, so only base64 gets through.
+    const data = typeof s.data === "string" && s.data.length <= CASE_LIMITS.imageData && BASE64.test(s.data) ? s.data : "";
+    return data ? { type: "crop", title: title || "Crop", data } : null;
   }
   return null;
 }
 
-function cleanManual(ev) {
-  const r = cObj(ev.req) ? ev.req : {};
-  const a = ev.answer;
-  return {
-    type: "manual",
-    req: {
-      tool_name: cStr(r.tool_name, 200), subject: cStr(r.subject, 300), why: cStr(r.why, 2000),
-      url: safeUrl(r.url), multi: cBool(r.multi), what_to_copy: cStr(r.what_to_copy, 2000),
-      links: cArr(r.links, 12).filter(cObj).map(l => ({ name: cStr(l.name, 200), url: safeUrl(l.url), note: cStr(l.note, 300) }))
-        .filter(l => l.url)
-    },
-    answer: cObj(a) ? (a.skipped ? { skipped: true } : { text: cStr(a.text, CASE_LIMITS.text) }) : null
-  };
-}
-
-/** One trace event, reduced to the fields createTraceBubble reads for its type. */
+/** One trace event, reduced to the fields the trace renderers read for its type. */
 function cleanTraceEvent(ev) {
   if (!cObj(ev)) return null;
   switch (ev.type) {
@@ -320,8 +324,7 @@ function cleanTraceEvent(ev) {
     case "tool_call":
       return { type: "tool_call", name: cStr(ev.name, 100), input: cObj(ev.input) ? cleanJson(ev.input) : {} };
     case "tool_result":
-      return { type: "tool_result", name: cStr(ev.name, 100), ok: cBool(ev.ok), text: cStr(ev.text, 4000),
-        imageCount: Math.max(0, Math.round(cNum(ev.imageCount, 0))) };
+      return { type: "tool_result", name: cStr(ev.name, 100), ok: cBool(ev.ok), text: cStr(ev.text, 4000) };
     case "usage": {
       const u = cObj(ev.usage) ? ev.usage : {};
       return { type: "usage", model: cStr(ev.model, 100), stepCost: cNum(ev.stepCost), running: cNum(ev.running),
@@ -330,39 +333,56 @@ function cleanTraceEvent(ev) {
     }
     case "entities": { const board = cleanBoard(ev.board); return board ? { type: "entities", board } : null; }
     case "cost": { const summary = cleanCost(ev.summary); return summary ? { type: "cost", summary } : null; }
-    case "visual": { const spec = cleanVisual(ev.spec); return spec ? { type: "visual", spec } : null; }
-    case "manual": return cleanManual(ev);
     default: return null;
   }
 }
 
-const TRACE_STATUSES = ["running", "done", "stopped", "error", "interrupted"];
+const RUN_OUTCOMES = ["done", "stopped", "error", "interrupted"];
 
-function cleanEntry(e) {
-  if (!cObj(e)) return null;
-  switch (e.kind) {
+/**
+ * One Workspace journal row. Rows are replayed through pushUserMessage,
+ * pushBotMessage and the trace bubble, so each is rebuilt from the fields those
+ * read, with strings capped and images restricted to base64 rasters.
+ */
+function cleanRow(r) {
+  if (!cObj(r)) return null;
+  const base = { time: cNum(r.time, 0) };
+  switch (r.type) {
     case "user":
-      return { kind: "user", text: cStr(e.text, CASE_LIMITS.text),
-        images: cArr(e.images, 6).filter(cObj).map(i => ({ name: cStr(i.name, 200), thumb: safeThumb(i.thumb) })) };
-    case "bot":
-      return { kind: "bot", text: cStr(e.text, CASE_LIMITS.text),
-        tools: cArr(e.tools, 30).filter(cObj).map(t => ({ name: cStr(t.name, 200), url: safeUrl(t.url), icon: cStr(t.icon, 8) }))
-          .filter(t => t.url) };
-    case "live":
-      return { kind: "live", results: cArr(e.results, 200).filter(cObj).map(r => ({
-        target: { type: cStr(r.target?.type, 40), value: cStr(r.target?.value, 400) },
-        source: cStr(r.source, 200), status: ["ok", "empty", "error", "skipped"].includes(r.status) ? r.status : "error",
-        summary: cStr(r.summary, 8000), error: cStr(r.error, 1000)
-      })) };
-    case "trace":
-      return {
-        kind: "trace", runKind: e.runKind === "image" ? "image" : "lookup", task: cStr(e.task, CASE_LIMITS.text),
-        status: TRACE_STATUSES.includes(e.status) ? e.status : "done",
-        started: cNum(e.started, 0), ended: cNum(e.ended), steps: Math.max(1, Math.round(cNum(e.steps, 1))),
-        cost: cNum(e.cost), events: cArr(e.events, CASE_LIMITS.events).map(cleanTraceEvent).filter(Boolean)
-      };
-    default: return null;
+      return { ...base, type: "user", text: cStr(r.text, CASE_LIMITS.text),
+        images: cArr(r.images, 6).filter(cObj).map(i => {
+          const ok = typeof i.data === "string" && i.data.length <= CASE_LIMITS.imageData && BASE64.test(i.data) &&
+            IMAGE_MEDIA.test(i.media_type);
+          return ok ? { data: i.data, media_type: i.media_type, name: cStr(i.name, 200), metadata: cObj(i.metadata) ? cleanJson(i.metadata) : null } : null;
+        }).filter(Boolean) };
+    case "bot": case "manual": case "review":
+      return { ...base, type: r.type, text: cStr(r.text, CASE_LIMITS.text) };
+    case "start":
+      return { ...base, type: "start" };
+    case "finish":
+      return { ...base, type: "finish", ok: r.ok !== false, outcome: RUN_OUTCOMES.includes(r.outcome) ? r.outcome : (r.ok === false ? "error" : "done") };
+    case "budget":
+      return { ...base, type: "budget", engine: cStr(r.engine, 20), used: Math.round(cNum(r.used, 0)), limit: Math.round(cNum(r.limit, 0)) };
+    case "visual": { const spec = cleanVisual(r.spec); return spec ? { ...base, type: "visual", spec } : null; }
+    default: {
+      const ev = cleanTraceEvent(r);
+      return ev ? { ...base, ...ev } : null;
+    }
   }
+}
+
+/*
+ * A run cut off by a reload has a "start" with no "finish". Marking it here
+ * makes the replay say so, and keeps a second reload from seeing it "running".
+ */
+function closeOpenRun(rows) {
+  let open = false;
+  for (const r of rows) {
+    if (r.type === "start") open = true;
+    if (r.type === "finish") open = false;
+  }
+  if (open) rows.push({ type: "interrupted", time: Date.now() }, { type: "finish", ok: false, outcome: "interrupted", time: Date.now() });
+  return rows;
 }
 
 /**
@@ -376,22 +396,18 @@ function sanitizeCase(raw) {
   if (raw.kind !== CASE_KIND) throw new Error("This is not an Aware case file (missing its \"aware-case\" marker).");
   const v = raw.version;
   if (!Number.isInteger(v) || v < 1) throw new Error("This case file has no valid version number.");
+  if (v < CASE_VERSION) throw new Error(`This case file is version ${v}, from a build before case files and saved cases were combined. It can't be opened here.`);
   if (v > CASE_VERSION) throw new Error(`This case file is version ${v}, newer than this build understands (${CASE_VERSION}). Update the page and try again.`);
-
-  const iso = s => typeof s === "string" && !Number.isNaN(Date.parse(s)) ? new Date(Date.parse(s)).toISOString() : null;
   return {
     kind: CASE_KIND,
     version: CASE_VERSION,
-    id: cStr(raw.id, 80) || newCaseId(),
-    title: cStr(raw.title, 200),
-    titleAuto: raw.titleAuto !== false,
-    created: iso(raw.created) || new Date().toISOString(),
-    updated: iso(raw.updated) || new Date().toISOString(),
+    title: cStr(raw.title, 90),
+    engine: ["chatgpt", "claude", "ollama"].includes(raw.engine) ? raw.engine : "chatgpt",
     build: cStr(raw.build, 100) || null,
     notes: cStr(raw.notes, CASE_LIMITS.notes),
     notesSent: cStr(raw.notesSent, CASE_LIMITS.notes),
     history: cleanHistory(raw.history),
-    transcript: cArr(raw.transcript, CASE_LIMITS.transcript).map(cleanEntry).filter(Boolean),
+    rows: closeOpenRun(cArr(raw.rows, CASE_LIMITS.events).map(cleanRow).filter(Boolean)),
     entities: cObj(raw.entities) ? raw.entities : null
   };
 }
@@ -407,18 +423,12 @@ function parseCaseFile(text) {
   return sanitizeCase(raw);
 }
 
-function newCaseId() {
-  return `case-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
 /** A one-line description of a case, for the confirmation before opening it. */
 function describeCase(c, bytes) {
-  const runs = c.transcript.filter(e => e.kind === "trace").length;
+  const runs = c.rows.filter(r => r.type === "start").length;
   const size = bytes == null ? "" : bytes > 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return { title: c.title || "Untitled case", runs, size, updated: c.updated };
+  return { title: c.title || "Untitled case", runs, size };
 }
-
-/* ---------------- Report (Markdown) ---------------- */
 
 function caseSlug(title) {
   const s = String(title || "").toLowerCase().normalize("NFKD").replace(/[^\w\s-]/g, "")
@@ -430,114 +440,25 @@ function caseFileName(title, ext, date = new Date()) {
   return `aware-case-${caseSlug(title)}-${date.toISOString().slice(0, 10)}.${ext}`;
 }
 
-/*
- * The write-up of a run is the text of its tool-free turns — the same rule the
- * eval harness uses. A turn starts at each `usage` event (one per API reply);
- * the plan and running commentary sit in turns that also called tools.
- */
-function traceReportText(entry) {
-  const turns = [];
-  let cur = { texts: [], tools: 0 };
-  for (const ev of entry.events) {
-    if (ev.type === "usage") { turns.push(cur); cur = { texts: [], tools: 0 }; continue; }
-    if (ev.type === "text") cur.texts.push(ev.text);
-    if (ev.type === "tool_call") cur.tools++;
-  }
-  turns.push(cur);
-  const report = turns.filter(t => !t.tools).flatMap(t => t.texts);
-  if (report.length) return report.join("\n\n");
-  const any = entry.events.filter(e => e.type === "text").map(e => e.text);
-  return any.length ? any[any.length - 1] : "";
-}
-
-const fmtDuration = ms => {
-  const s = Math.max(0, Math.round((ms || 0) / 1000));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-};
-const fmtUsd = d => d == null ? "—" : d < 0.01 ? `$${d.toFixed(4)}` : `$${d.toFixed(2)}`;
 // A pasted value could contain a line that starts a heading or a fence; quoting
 // each line keeps the user's text from restructuring the report around it.
 const mdQuote = s => String(s || "").split("\n").map(l => `> ${l}`).join("\n");
 
 /**
- * The readable report: notes, each task and its write-up, handoffs, cost and
- * time per run, then the evidence board and the connections noticed. `board`
- * is a snapshot of the case's entity log. Images are listed by name only.
+ * What the case report adds to Workspace's journal export: the user's notes and
+ * the connections the correlator found across the whole case.
  */
-function buildCaseReport(c, board) {
+function caseReportSections(notes, board) {
   const out = [];
-  const title = c.title || "Untitled case";
-  out.push(`# ${title}`, "");
-  out.push(`- Created: ${c.created}`, `- Updated: ${c.updated}`);
-  if (c.build) out.push(`- Aware build: ${c.build}`);
-  out.push("", "_Generated by Aware. Automatic findings and connections are leads to verify, not conclusions._", "");
-
-  out.push("## Case notes", "", c.notes.trim() ? mdQuote(c.notes.trim()) : "_None._", "");
-
-  out.push("## Runs", "");
-  let n = 0, lastUser = null;
-  for (const e of c.transcript) {
-    if (e.kind === "user") { lastUser = e; continue; }
-    if (e.kind !== "trace") continue;
-    n++;
-    out.push(`### ${n}. ${(e.task || lastUser?.text || "(no text)").split("\n")[0].slice(0, 200)}`, "");
-    const imgs = lastUser && lastUser.images.length ? lastUser.images.map(i => i.name || "image").join(", ") : "";
-    const status = { done: "complete", stopped: "stopped by the user", error: "ended with an error",
-      interrupted: "interrupted by a page reload", running: "in progress" }[e.status] || e.status;
-    out.push(`- Started: ${e.started ? new Date(e.started).toISOString() : "—"}`,
-      `- Outcome: ${status}`,
-      `- Steps: ${e.steps} · Time: ${e.ended && e.started ? fmtDuration(e.ended - e.started) : "—"} · Cost: ~${fmtUsd(e.cost)}`);
-    if (imgs) out.push(`- Images attached: ${imgs}`);
-    out.push("");
-    const report = traceReportText(e);
-    out.push(report ? report : "_No write-up was produced in this run._", "");
-
-    const manuals = e.events.filter(ev => ev.type === "manual");
-    if (manuals.length) {
-      out.push("#### Handoffs", "");
-      for (const m of manuals) {
-        const links = m.req.links.length ? m.req.links.map(l => `[${l.name}](${l.url})`).join(", ")
-          : m.req.url ? `[${m.req.tool_name}](${m.req.url})` : m.req.tool_name;
-        out.push(`- **${m.req.tool_name}**${m.req.subject ? ` — ${m.req.subject}` : ""}: ${links}`);
-        if (m.answer?.text) out.push("", "  You pasted:", "", mdQuote(m.answer.text).replace(/^/gm, "  "), "");
-        else out.push(`  - ${m.answer?.skipped ? "Skipped" : "Not answered"}`);
-      }
-      out.push("");
-    }
-  }
-  if (!n) out.push("_No investigations yet._", "");
-
-  const ents = board?.entities || [];
-  out.push("## Evidence board", "");
-  if (!ents.length) out.push("_No entities recorded._", "");
-  else {
-    const byType = new Map();
-    for (const e of ents) {
-      if (!byType.has(e.label || e.type)) byType.set(e.label || e.type, []);
-      byType.get(e.label || e.type).push(e);
-    }
-    for (const [label, list] of byType) {
-      out.push(`### ${label} (${list.length})`, "");
-      for (const e of list) out.push(`- \`${e.value.replace(/`/g, "'")}\` — ${e.sources.join(", ")}${e.corroborated ? " (corroborated)" : ""}`);
-      out.push("");
-    }
-    if (board.shown < board.total) out.push(`_Showing ${board.shown} of ${board.total} entities._`, "");
-  }
-
+  if (String(notes || "").trim()) out.push("## Case notes", mdQuote(notes.trim()));
   const conns = board?.connections || [];
-  out.push("## Connections noticed", "");
-  if (!conns.length) out.push("_None._", "");
-  else {
-    out.push("_Found by fixed rules — consistent with a link, not proof of one._", "");
-    for (const k of conns) {
-      out.push(`- **${k.strength}** — ${k.aValue}${k.bValue ? ` ↔ ${k.bValue}` : ""}: ${k.reason} (from ${k.sources.join(", ")})`);
-    }
-    out.push("");
+  if (conns.length) {
+    const val = k => board.entities.find(e => e.key === k)?.value || k;
+    out.push("## Connections noticed", "_Automatic: consistent with a link, not proof of one._",
+      conns.map(c => `- **${c.strength}** · ${val(c.a)}${c.b ? ` ↔ ${val(c.b)}` : ""} — ${c.reason}`).join("\n"));
   }
-  return out.join("\n");
+  return out;
 }
-
-/* ---------------- Download ---------------- */
 
 function downloadText(name, text, type) {
   const blob = new Blob([text], { type });

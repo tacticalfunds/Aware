@@ -1,4 +1,36 @@
-# Aware — OSINT Tool Concierge
+# Aware · Investigation workspace
+
+## Workspace controls
+
+Open **Investigation** for chat and **Tools** for the directory. Choose from
+Watchtower, Obsidian, Argus, Spectre, Blacksite and Redacted in the header.
+On small screens the colour swatch opens the picker.
+
+- **Alt+F** fills the screen with chat. Escape restores the workspace.
+  **Alt+M** toggles the monitor. Dock it at the side or bottom, drag its
+  divider or use the arrow keys there. The monitor overlays chat on phones.
+  Below 600 pixels of window height the desktop monitor moves to the side.
+  Your bottom dock preference returns when the window grows.
+- **Activity** lists timestamped calls, results and errors. Pause freezes the
+  feed only. **Strategy** summarizes the purposes of tool calls and public
+  progress updates. **Evidence** lists findings. **Visuals** opens the zoomable
+  gallery. Select a graph node to highlight co-occurrences, not proven relationships.
+- **Depth** limits requests to Codex or Ollama per message. Drag from 2 to
+  26, with Deep (16) as the default. Aware can finish early. The final available
+  request is reserved for a report. Parallel tool calls share a round. Model
+  requests are not a measurement of subscription balance or tokens.
+- **Cases** saves a named copy in this browser's IndexedDB, including attachments,
+  tool outputs and conversation history. Save before reloading or switching cases.
+  Save again to retain later work. Use the same engine to resume model history.
+  Deleting a copy removes it from the case library. Data is not encrypted by
+  the app. Use a trusted browser profile. The monitor download button exports a
+  Markdown report with evidence and source details, without embedded photos.
+  Reopening under another engine allows viewing only. Send a message to start
+  a separate case or reopen with the original engine to resume. Saved maps
+  show geometry without requesting new map tiles or street overlays.
+  If browser storage is blocked or full, use the report download before leaving.
+  The open case is also autosaved, and can be saved and opened as a portable
+  case file — see [Case files](#case-files).
 
 A single-page website that puts an OSINT (open-source intelligence) toolkit behind
 one AI chatbot. Inspired by curated toolkit pages like
@@ -30,17 +62,22 @@ Regenerate the merged dataset with the scripts described in
 ## Structure
 
 ```
-index.html               Page shell: chat panel + directory panel + settings modal
-assets/css/styles.css    Base styling (dark theme, two-column layout)
+index.html               Investigation, directory, case library and settings
+assets/css/styles.css    Base styling
+assets/css/workspace.css Themes, responsive layout, monitor and gallery
 assets/css/compact.css   Phone layout — see "Phones that lie about their width"
 assets/css/narrow.css    Extra stacking under ~560px
 server.js                Static host + lookup/tile/image proxy (see Deploying)
 investigate.js           Investigations started from Discord, run server-side (see below)
 assets/js/tools-data.js  Tool database: categories -> tools (name, url, desc, tags)
-assets/js/chatbot.js     Chat brain: keyword matcher, workflow library, Claude API call
+chatgpt.js               Loopback Codex bridge for ChatGPT sign-in
+assets/js/chatbot.js     Keyword matcher and workflow library
 assets/js/live-lookup.js Target extraction + real API calls for the live-lookup feature
-assets/js/agent.js       Autonomous investigation agent (Claude tool-use loop + vision)
-assets/js/tools/         Agent tool groups: geo, image, metadata, visual, photos, records
+assets/js/agent.js       Investigation loop and request limits
+assets/js/models.js      On-device provider and second opinions
+assets/js/workspace.js   Monitor, saved cases and report export
+assets/js/media.js       Frame sampling and audio measurements
+assets/js/tools/         Maps, photos, public tables, evidence review and records
 assets/js/main.js        UI wiring: rendering, search/filter, chat, settings
 assets/js/casefile.js    Case files: browser storage, validation, report export
 tools/                   Scripts that regenerate tools-data.js from upstream lists
@@ -69,8 +106,10 @@ proportions come out right, but type ends up around 40% size — the real fix fo
 that is turning the browser setting off, or opening the site in Safari/Chrome
 proper rather than an in-app browser.
 
-No build step, no dependencies for local use — open `index.html` directly or serve
-the folder with any static file server (e.g. `python3 -m http.server`).
+No frontend build is required. Static hosting supports browsing the directory.
+For ChatGPT, start the local Node server with `npm run local` and sign in through
+Codex. The server must stay running. Reuse http://127.0.0.1:3000 in the same
+browser profile to access saved cases. A different hostname or port has separate storage.
 
 ## Deploying
 
@@ -78,8 +117,8 @@ the folder with any static file server (e.g. `python3 -m http.server`).
   `/ (root)`. No build step needed.
 - **Netlify / Vercel** — drag the folder onto app.netlify.com/drop for an instant
   URL, or connect the GitHub repo for auto-deploy on push.
-- **Railway (recommended)** — `npm start` runs `server.js`, which serves the site
-  *and* the lookup proxy, so the agent gets its full tool surface. No dependencies;
+- **Railway** — `npm start` runs `server.js`, which serves the site
+  and the lookup proxy. The local subscription bridge stays disabled. No dependencies;
   Node 18+ only. In Railway: New Project → Deploy from GitHub repo → select this
   repo/branch → Settings → Networking → Generate Domain.
 
@@ -126,13 +165,38 @@ draws its geometry on a plain grid instead of aerial imagery.
 
 ## How the chatbot works
 
-Two modes, switchable from the "AI settings" button in the header:
+Choose an engine in **AI settings**. A saved engine selection takes precedence
+over the default. Saving an Anthropic key alone does not enable Claude.
 
-- **Local mode (default)** — no account or key needed. A keyword matcher scores
+For a **second opinion**, select the shield in Case monitor. Review or edit
+the excerpt, choose a provider and confirm before sending. This is a separate
+request outside the investigation's depth limit. Claude uses the saved
+Anthropic API key and incurs API charges. No second provider is called
+automatically. Review text appears in chat and saved case copies. It is not
+automatically inserted into the primary model's conversation.
+
+- **ChatGPT subscription (default)** — install a recent Codex CLI (tested with
+  0.177.3), use `codex login` with ChatGPT, then run `npm run local` and open
+  http://127.0.0.1:3000. On Windows you can also run `Start-Aware.cmd` with
+  Node and the Codex desktop app installed. Each model step starts an ephemeral
+  Codex session with the instructions, tool definitions, conversation and images.
+  This uses your ChatGPT allowance. The browser runs Aware tools. Temporary images
+  and output files are removed after each step. Switching engines clears the
+  conversation sent to the model. Failures never trigger a paid Claude request.
+  Keep this service local. Do not forward its port. Hosted deployments using
+  `PORT` or production mode disable the subscription endpoint. Static and hosted
+  pages can still use Claude or local lookups.
+- **Ollama** — run the Ollama service locally and open Aware on localhost.
+  Choose Find models and select an installed model supporting structured
+  responses. Images require vision support. On-device mode restricts the
+  agent to local tools, including pixel inspection and solar calculations.
+  It contacts the loopback Ollama service only for inference. It never
+  pulls models automatically. Optional online second opinions are separate.
+- **Local mode** — no account or key needed. A keyword matcher scores
   every tool against your message, and a small library of hand-written
   investigation workflows (e.g. "investigating a person", "verifying an image",
   "tracing a crypto wallet") chains several categories together with guidance text.
-- **AI mode (optional)** — paste your own [Anthropic API key](https://console.anthropic.com/)
+- **Claude (optional)** — paste your own [Anthropic API key](https://console.anthropic.com/)
   and pick a model. The browser calls the Claude API directly
   (`api.anthropic.com/v1/messages` with `anthropic-dangerous-direct-browser-access`),
   grounding answers on the closest-matching tools from the same directory. The key
@@ -177,29 +241,19 @@ even show the same place, then to work them against each other — a name illegi
 in one may be readable in another, and the same landmark seen from two positions
 is a real triangulation rather than a guess.
 
-### Both diagrams, every investigation
+### Diagrams
 
-Asking for the visuals in the system prompt was not enough — a run would reason
-its way to a location and then write it up in prose, which is the part a reader
-cannot check.
-
-The loop now watches what the UI actually rendered (`showVisual` reports whether a
-visual reached the trace, so an `annotate_image` that came back "there's no image
-to annotate" does not count) and refuses to let a turn end without them. It asks
-once per diagram, so a model that declines is not put in a loop.
-
-The requirement is conditional on there being something to draw, because
-demanding a diagram the evidence does not support would only invite invented
-coordinates: `annotate_image` is required when an image is attached, and
-`plot_triangulation` once any lookup has returned real coordinates. With neither —
-a domain lookup, say — nothing is demanded.
+In assisted investigations, the loop may request a missing photo annotation
+or location diagram once when there is sufficient evidence and remaining budget.
+Automatic scene mode and Ollama skip this reminder. Open Visuals for the
+diagrams actually produced.
 
 ### Progress, time left, and stopping
 
 While a run is going, a strip pinned to the top of its trace shows the current
 phase (planning, running lookups and which ones, reading results, writing the
-report, or waiting for you), the step, elapsed time, the cost so far and an
-estimate of the time left.
+report, or waiting for you), the step, elapsed time, the cost so far (Claude only —
+the other engines are not metered) and an estimate of the time left.
 
 The estimate is a range, not a countdown. It is the average step time measured
 in this run multiplied by the steps likely to remain, which starts from a typical
@@ -208,13 +262,14 @@ is replaced by the median of this browser's own last few runs once there are
 three. Time spent waiting on a manual handoff is left out of the step average,
 and the estimate pauses while it waits.
 
-**Stop** replaces Send while a run is going. It aborts the request to Claude and
-abandons any lookups in flight, so it lands in well under a second rather than
+**Stop** replaces Send while a run is going. With Claude it aborts the request; a
+ChatGPT or Ollama step cannot be cancelled mid-flight, so its answer is abandoned
+instead. Lookups in flight are abandoned too, so it lands in well under a second rather than
 at the end of the step. Everything found so far stays on screen, nothing more is
 billed, and any tool calls left open are closed in the history with a note, so
 saying **continue** resumes from the same point.
 
-### Surviving a bad connection
+### Claude and lookup proxy retries
 
 A single dropped request used to end an investigation outright: one `fetch` to the
 Claude API, no retry, and `Failed to fetch` — the browser's generic network
@@ -250,79 +305,149 @@ were there; images the user attached are never touched.
 
 ## Case files
 
-Everything about the current investigation is a **case**, and it survives a
-reload: the agent's conversation (attached images included), every bubble and trace
-in the chat — tool calls and results, handoffs with what you pasted or skipped,
-visuals, the evidence board, cost — the cumulative evidence log, and your own notes.
-`assets/js/casefile.js` owns the format; `main.js` records into it as things are
-drawn.
+The case is the Workspace journal (`assets/js/workspace.js`): every message, trace
+event, visual and result, replayed through the same renderers a live run uses.
+**Cases** keeps named copies of it in this browser (see Workspace controls above).
+`assets/js/casefile.js` and the case section of `main.js` add four things on top:
 
-**Where it is kept.** In this browser's **IndexedDB**, on this device only — saved
-about a second after each message or batch of trace events, and at the end of every
-run. Nothing goes to a server. Reloading redraws the chat from it (finished runs
-show their final status line; nothing re-runs), and *continue* or a follow-up picks
-up the same history and evidence. A run that was going when the page closed comes
-back as "⚠️ Interrupted by a page reload — say continue to resume", with any
-unanswered tool call closed off so the history stays valid for the API. If the
-browser refuses storage (some private windows, blocked site data), everything still
-works for the session and the strip says **Not saved**.
+- **The open case survives a reload.** It is autosaved to this browser's IndexedDB
+  about a second after each change and when the page is hidden or closed, and
+  replayed on load, so *continue* or a follow-up picks up the same history. A run
+  that was going when the page closed comes back as "Interrupted by a page reload",
+  with any unanswered tool call closed off so the history stays valid for the API.
+  The save state shows beside **📝 Notes** (**Saved ✓ / Saving… / Not saved**). If
+  the browser refuses storage, everything still works for the session.
+- **Case files.** Under **Cases**, **Save case file (.json)** downloads the whole
+  open case — journal, conversation, notes, evidence log — and **Open case file…**
+  loads one after showing its title, run count and size and asking first. A case
+  file moves a case to another browser or device.
+- **Case notes.** **📝 Notes** holds your own details — known identifiers,
+  background, what you are trying to establish. They are saved with the case and go
+  into the report. The agent gets them at the top of your next message, labelled as
+  your own leads to verify, only when they have changed since they were last sent
+  (earlier messages are never rewritten, so prompt caching is unaffected).
+- **Evidence across the case.** One entity log spans every turn, so the correlator
+  links an email found in the first question to a handle found three follow-ups
+  later, and the log is saved and restored with the case. The monitor's report
+  download adds your notes and the connections noticed.
 
-**The case strip** under the chat header has the case title (taken from the first
-task; click to rename), the save state (**Saved ✓ / Saving… / Not saved**),
-**📝 Notes** and the **🗂️ Case** menu:
-
-- **Save case file** downloads `aware-case-<title>-<date>.json` — the whole case.
-- **Export report** downloads a readable `.md`: notes, each task with its write-up,
-  handoffs (links and what you pasted), steps/time/cost per run, the evidence board
-  with sources and the connections noticed. Images are listed by name, not embedded.
-- **Open case file…** loads a `.json` case after showing its title, run count and
-  size and asking first (and offering to save the current case to a file).
-- **New case** clears the conversation, evidence and notes from the page *and* from
-  this browser's storage, after asking (and offering to save first).
-
-**Case notes** are your own details — known identifiers, background, what you are
-trying to establish. They are saved with the case and go into the file and the
-report. The agent gets them at the top of your next message, labelled as your own
-leads to verify, only when they have changed since they were last sent (earlier
-messages are never rewritten, so prompt caching is unaffected).
+**New case** (beside Notes) starts fresh model context, evidence and notes; earlier
+messages stay on screen, as before.
 
 Worth knowing:
 
 - **A case file from someone else is untrusted.** Opening one is safe for the page —
-  every field is type-checked, capped and re-shaped, unknown fields are dropped, and
-  nothing in it is rendered as HTML — but its conversation and notes *are sent to the
-  model* with your next message. A crafted file can carry prompt-injection text that
-  tries to steer the agent. Only open case files you trust.
-- **Privacy on shared computers.** The case — photos, identifiers, notes — sits in
-  this browser until you press **New case** or clear the site's data (which deletes
-  it with no undo). On a shared or borrowed machine, save a file and start a new case
-  before you leave. The API key is stored separately and is not in case files.
-- **Size.** Attached images travel in full inside the case (the chat keeps small
-  thumbnails for display); photos returned by tools are kept only as far as the
-  agent's own history keeps them. A case file is capped at 80 MB; browser storage
-  quotas are usually far larger, and a failed save shows **Not saved**.
-- **One case per browser.** Two tabs share the same stored case, and the last one to
-  save wins.
+  every row is type-checked, capped and rebuilt from the fields its renderer reads,
+  images must be base64 rasters, unknown fields are dropped, and nothing in it is
+  rendered as HTML — but its conversation and notes *are sent to the model* with your
+  next message. A crafted file can carry prompt-injection text that tries to steer
+  the agent. Only open case files you trust.
+- **Privacy on shared computers.** The open case — photos, identifiers, notes — sits
+  in this browser until you start a New case and it saves, or clear the site's data.
+  API keys are stored separately and are not in case files.
+- **Size.** Attached images travel in full inside the case; a case file is capped at
+  80 MB.
+- **One open case per browser.** Two tabs share the autosave, and the last one to
+  save wins. Named copies under Cases are unaffected.
+- **Case files from before the merge** (version 1) are not read; reopen and save
+  the case again in this build.
 
 ## Autonomous investigation
 
-Give the concierge a task and it runs the investigation itself: plans, calls tools,
-reads the results, follows the leads, and writes up what it found. Attach an image
-(button or paste) and it analyses that too. Every step is shown live in the chat —
-reasoning, each tool call and its result — so nothing is a black box.
+### Photo investigations
 
-**With an API key set, the agent handles every turn** — there is deliberately no
+When the combined base64 image data for a ChatGPT request exceeds 20 MiB,
+Aware prepares reusable JPEG previews for large images, up to 1,600 pixels on
+the long edge. The full original stays available to local region inspection.
+Identical image data is sent once per request. The local server has a 32 MiB
+request limit, so exceptionally large histories may still require a new case.
+
+Attach a photo in either AI engine. **Investigate photos automatically** is on
+by default. The photo and its follow-ups use scene tools with no manual lookup
+prompts. Choose **New case** before changing subjects to reset model context
+while keeping the visible transcript. Clear the option in AI settings to use
+the broader assisted tool set. The current attachment set is numbered from 1.
+
+- **Inspect a region.** Up to eight crops per turn come from the original file.
+  The browser samples opaque pixels before JPEG export and shows the crop with
+  its median colour and channel ranges. Large selections are reduced to 768 px.
+- **Check wildlife.** A proposed scientific name and country can be checked via
+  [GBIF](https://techdocs.gbif.org/en/openapi/v1/occurrence). The browser sends
+  a taxon and country to GBIF. The model provider separately receives the
+  photo, crops and supplied metadata. Record counts reflect sampling effort.
+- **Check shadows.** SunCalc samples one UTC date by minute, a year in ten-minute
+  intervals, or a specified UTC clock time on each day. The ratio is ground
+  shadow length divided by vertical height. Perspective, slope and an unknown
+  camera orientation can make pixel measurements unusable. Matching dates are
+  possibilities, not proof of capture time.
+- **Record evidence.** Expand the observations in the chat to see what each
+  suggests and how to test it. The model decides which checks are relevant.
+  Results are scoped to this browser session. External data can be incomplete.
+
+Run `node --test` to check the tool loop and measurement logic without model calls.
+For browser regression tests, start the local server on port 3000 and run
+`node tools/check-workspace.cjs` with `playwright-core` available to Node.
+Set `CHROMIUM_PATH` to your Chromium executable if needed. This check uses a
+fresh profile, synthetic images and mocked AI responses.
+
+### Public tables
+
+Use the grid button beside the paperclip to attach one public CSV, JSON array
+or GeoJSON FeatureCollection. The browser parses up to 16 MiB, 50,000 rows
+and 500 fields. Your selected model receives the file name, row count, fields
+and requested results, including any sampled values. Attach public data only.
+The raw table stays in memory until cleared or replaced. A saved case retains
+its reported results. Reattach the table after opening a saved case.
+
+Ask the agent to discover public tables in the US Socrata catalog. It can
+query supported portals directly, subject to their availability. Counts are
+limited to 10,000 remote rows, with a warning when the response contains more.
+Filters support equality, substring, inclusive numeric comparisons, grouping
+and coarse GeoJSON bounding-box overlap. Empty numeric values are excluded.
+An example question to try is “Find NYC’s Bus Lanes – Local Streets table.
+Keep red curbside lanes on streets 40–45 feet wide. Show counts after each
+filter and count distinct segment IDs.”
+
+### Video and audio
+
+Use the play button beside the message box. Browser playback is local. Attach
+the paused frame or sample up to four evenly spaced frames, subject to the six
+image limit. Frame names record the requested playback time in seconds. Media
+seeking and codec support depend on the browser. Audio analysis measures peak
+amplitude, per-second RMS and a waveform at 16 kHz. It accepts recordings up
+to 20 minutes and 128 MiB and does not transcribe speech. Only frames and
+measurements added to the draft are sent when you submit the message.
+
+### General investigations
+
+The Strategy view includes the agent's public updates and the purpose of each
+tool call. For competing explanations the agent can call `compare_leads`.
+It references earlier tool results for support and conflict, records a proposed
+test for each explanation and rejects unknown IDs. Those checks validate the
+references, not the underlying claims. Wayback output lists **sampled** capture
+dates. Archive coverage alone does not establish when an event happened.
+
+The local case library deduplicates repeated image payloads and compresses large
+documents on browsers with gzip stream support. Sizes shown are payload estimates
+and site storage estimates. Cases remain until you remove them, clear browser
+data or the browser evicts site data. Export important reports separately.
+
+The agent selects tools, reads the results and writes up what it found. The
+monitor shows tool activity and public strategy summaries. Private model
+reasoning is excluded from the monitor and saved case history.
+
+**With an AI engine connected, the agent handles every turn** — there is deliberately no
 second, tool-less chat mode to fall into. Follow-ups continue the same investigation
 with the same findings and the same tools, so "it's my own number", "now check the
-domain too" or "you do it" all act rather than restating links. Without a key it says
-so plainly and falls back to direct lookups plus tool recommendations.
+domain too" or "you do it" all act rather than restating links. Local mode
+offers direct lookups and tool recommendations.
 
-Every investigation is structured in four phases the agent is instructed to follow —
+The general ChatGPT and Claude prompt requests four sections —
 **Plan**, **Tools** (naming which it runs itself vs. which need you), **Findings**
 (each extracted fact in a blockquote, rendered as a boxed callout), and
 **Assessment** (what's established, what isn't, confidence, next step).
 
-### How it covers 3,469 tools with 48 callable ones
+### Directory entries and callable tools
 
 Two mechanisms, because no single one covers the whole directory:
 
@@ -389,8 +514,8 @@ against the photo in hand, rather than handing the user a list of links.
   nothing is silently dropped.
 - **`street_imagery`** — Mapillary frames around a point, each carrying the compass
   angle it was shot at, sorted by how close that heading is to the camera bearing
-  the agent derived. Without `MAPILLARY_TOKEN` it falls back to handing the user
-  prefilled Street View / Mapillary / KartaView links.
+  the agent derived. Without `MAPILLARY_TOKEN`, assisted mode offers prefilled
+  links. Automatic photo mode reports missing coverage and can try other sources.
 - **`web_search`** — Brave when `BRAVE_KEY` is set, otherwise the no-JavaScript
   endpoints of DuckDuckGo, DuckDuckGo Lite and Mojeek in turn, taking the first
   that answers. DuckDuckGo alone starts serving a bot challenge after two or three
@@ -495,8 +620,9 @@ liability that lands on whoever runs the deployment. If you want it anyway, a co
 scraping API (Apify, ScrapingBee) is the saner route: add it as a source in `server.js`
 rather than driving a browser yourself.
 
-Implementation in `assets/js/agent.js` (Claude tool-use loop, capped at 12 steps to
-bound cost) and `assets/js/proxy.js`.
+Implementation in `assets/js/agent.js` and `assets/js/proxy.js`. Claude has a
+26-step loop limit. Routing and retries can add API requests. ChatGPT and
+Ollama use the per-message depth setting.
 
 **Scope limits, enforced in the agent's system prompt:** it will geolocate a photo —
 standard OSINT work — but it will not read the licence plates of uninvolved cars in a
