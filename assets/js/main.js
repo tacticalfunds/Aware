@@ -57,7 +57,7 @@ document.addEventListener("DOMContentLoaded", () => {
   cacheEls();
   // Probe for the server-side proxy; when present it removes the CORS ceiling and
   // may supply API keys, so the agent gets a much larger set of runnable tools.
-  state.ready = Proxy.detect().then(updateModeBadge);
+  state.ready = Proxy.detect().then(() => { fitEngineToHost(); updateModeBadge(); });
   renderStats();
   renderCategoryPills();
   renderToolsGrid();
@@ -625,7 +625,14 @@ function wireAttach() {
   });
 }
 
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+/*
+ * The Claude API refuses an image whose base64 is over 5 MB, and phone photos
+ * often are. A larger photo is shrunk in the browser to fit rather than turned
+ * away (see shrinkImage). Past MAX_SOURCE_BYTES a file is refused outright: a
+ * browser decoding a photo that size can run out of memory on a phone.
+ */
+const API_IMAGE_B64 = 5 * 1024 * 1024;
+const MAX_SOURCE_BYTES = 60 * 1024 * 1024;
 /*
  * Attached images are re-sent with every turn of the investigation — unlike the
  * photos tools fetch, they are the subject and are never pruned away. Six at
@@ -643,9 +650,9 @@ function loadAttachments(files) {
   const accepted = [];
   for (const file of files.slice(0, room)) {
     if (!file.type.startsWith("image/")) continue;
-    if (file.size > MAX_IMAGE_BYTES) {
+    if (file.size > MAX_SOURCE_BYTES) {
       pushBotMessage(`**${escapeHtml(file.name || "That image")}** is ${(file.size / 1048576).toFixed(1)} MB — ` +
-        `too large to send. Images must be under 5 MB.`, []);
+        `too large to open here. Export a smaller copy (under ${MAX_SOURCE_BYTES / 1048576} MB) and attach that.`, []);
       continue;
     }
     accepted.push(file);
@@ -686,8 +693,25 @@ function loadAttachment(file) {
    */
   const pixelsReady = new Promise(resolve => {
     const reader = new FileReader();
-    reader.onload = () => {
-      const url = String(reader.result);
+    reader.onload = async () => {
+      let url = String(reader.result);
+      if (url.length > API_IMAGE_B64) {
+        const shrunk = await shrinkImage(url).catch(() => null);
+        if (!shrunk) {
+          pushBotMessage(`**${escapeHtml(entry.name)}** is ${(file.size / 1048576).toFixed(1)} MB and could not be ` +
+            `shrunk to fit the 5 MB limit, so it wasn't attached. Export a smaller copy and attach that.`, []);
+          const i = state.attachedImages.indexOf(entry);
+          if (i >= 0) state.attachedImages.splice(i, 1);
+          renderAttachments();
+          resolve();
+          return;
+        }
+        url = shrunk.url;
+        entry.media_type = "image/jpeg";
+        pushBotMessage(`Shrunk **${escapeHtml(entry.name)}** from ${(file.size / 1048576).toFixed(1)} MB to ` +
+          `${(shrunk.bytes / 1048576).toFixed(1)} MB (${shrunk.width}×${shrunk.height}) to fit the 5 MB limit. ` +
+          `Its embedded metadata was read from the original.`, []);
+      }
       entry.url = url;
       entry.data = url.split(",")[1];   // strip the data: prefix; the API wants bare base64
       renderAttachments();
@@ -703,6 +727,37 @@ function loadAttachment(file) {
     reader.readAsDataURL(file);
   });
   entry.ready = Promise.all([metadataReady, pixelsReady]);
+}
+
+/*
+ * Re-encodes a photo as JPEG small enough for the API. It starts at a long edge
+ * of 3000 px — past what the model's vision uses, so a shop sign or a plate of
+ * text stays as legible as the original to it — and steps quality, then size,
+ * down only until it fits. EXIF does not survive a canvas, which is why the
+ * metadata is read from the original file first (loadAttachment).
+ */
+async function shrinkImage(dataUrl) {
+  const img = new Image();
+  img.src = dataUrl;
+  await img.decode();
+  const longEdge = Math.max(img.naturalWidth, img.naturalHeight);
+  for (const edge of [3000, 2400, 2000, 1600]) {
+    const k = Math.min(1, edge / longEdge);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * k));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const g = canvas.getContext("2d");
+    g.fillStyle = "white";   // a transparent PNG would otherwise turn black in JPEG
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    g.drawImage(img, 0, 0, canvas.width, canvas.height);
+    for (const quality of [0.92, 0.85, 0.75]) {
+      const url = canvas.toDataURL("image/jpeg", quality);
+      if (url.length <= API_IMAGE_B64) {
+        return { url, width: canvas.width, height: canvas.height, bytes: Math.round(url.split(",")[1].length * 3 / 4) };
+      }
+    }
+  }
+  return null;
 }
 
 /** Waits for every in-flight file read, so a fast Send still carries the images. */
@@ -2238,6 +2293,34 @@ function wireCase() {
 
 /* ---------------- Settings / AI mode ---------------- */
 
+/*
+ * ChatGPT runs through a Codex sign-in on the user's own computer, and Ollama
+ * through a model on it, so neither can work on a hosted copy of the site (the
+ * server only offers ChatGPT when started with npm run local). Defaulting to
+ * ChatGPT there sent every first message into a dead end. On such a host the
+ * session falls back to lookups only. It does NOT fall back to Claude: that is
+ * paid per call, and a stored key alone must never start billing — the user
+ * picks Claude in AI settings. The stored preference is left as it is, so the
+ * same browser still gets ChatGPT on the local app.
+ */
+const onLocalHost = () => ["127.0.0.1", "localhost"].includes(location.hostname);
+
+function fitEngineToHost() {
+  if ((state.engine === "chatgpt" && !Proxy.localChat) || (state.engine === "ollama" && !onLocalHost())) {
+    state.engine = "local";
+  }
+}
+
+/** The line under the welcome that says what this copy of the site can run. */
+function renderEngineHint() {
+  const hint = document.getElementById("engineHint");
+  if (!hint) return;
+  const hosted = !Proxy.localChat && !onLocalHost();
+  hint.hidden = aiEnabled() || !hosted;
+  hint.textContent = "Lookups only for now. For full investigations, open AI settings, choose Claude and add " +
+    "your Anthropic API key. ChatGPT and Ollama work when Aware runs on your own computer.";
+}
+
 function aiEnabled() {
   if (state.engine === "ollama") return !!state.ollama;
   return state.engine === "chatgpt" ? Proxy.localChat : state.engine === "claude" && !!state.apiKey;
@@ -2252,6 +2335,13 @@ function wireSettings() {
   }
   engine.addEventListener("change", showEngine);
   els.settingsBtn.addEventListener("click", () => {
+    for (const [value, ok, note] of [["chatgpt", Proxy.localChat, "ChatGPT · Subscription (on your computer only)"],
+                                     ["ollama", onLocalHost(), "Ollama · On-device model (on your computer only)"]]) {
+      const opt = engine.querySelector(`option[value="${value}"]`);
+      if (!opt) continue;
+      opt.disabled = !ok;
+      if (!ok) opt.textContent = note;
+    }
     engine.value = state.engine;
     document.getElementById("ollamaName").value = state.ollama;
     document.getElementById("autoScene").checked = state.autoScene;
@@ -2357,6 +2447,7 @@ function wireChatPrefs() {
 }
 
 function updateModeBadge() {
+  renderEngineHint();
   document.getElementById("depthBar").hidden = !["chatgpt","ollama"].includes(state.engine);
   const base = state.engine === "chatgpt"
     ? (Proxy.localChat ? "ChatGPT · Subscription" : "ChatGPT · Local server required")

@@ -221,3 +221,6 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(4px)}
 }
 .case-file-actions {display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
 .case-file-note {font-size:12px;color:var(--text-dim)}
+
+/* Shown on a hosted copy with no AI engine selected: what to switch on. */
+.engine-hint {max-width:520px;margin:4px auto 0;font-size:13px;color:var(--accent);line-height:1.5}

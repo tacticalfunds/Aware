@@ -293,7 +293,10 @@ const Workspace = (() => {
     $("intro").hidden=true;
     state.sentImages=[];
     $("caseName").value=snapshot.title;
-    state.agentHistory=snapshot.engine===state.engine?snapshot.history:[];
+    // A case with no model conversation (lookups only) has nothing tied to an
+    // engine, so it resumes under whichever one is selected now.
+    const resumable=snapshot.engine===state.engine||!snapshot.history?.length;
+    state.agentHistory=resumable?snapshot.history:[];
     journal=snapshot.rows;
     replaying=true;
     try{
@@ -310,7 +313,7 @@ const Workspace = (() => {
         else if(row.type==="visual")trace?.showVisual(row.spec, true);
         else trace?.push(row);
       }
-      if(snapshot.engine!==state.engine){
+      if(!resumable){
         detachCase();
         pushBotMessage("Opened for viewing. Select **"+snapshot.engine+"** and reopen the case to resume it. Sending a message here starts a new case.");
       } else setInvestigationMetadata(state.sentImages);

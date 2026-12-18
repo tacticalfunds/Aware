@@ -185,7 +185,12 @@ automatically inserted into the primary model's conversation.
   conversation sent to the model. Failures never trigger a paid Claude request.
   Keep this service local. Do not forward its port. Hosted deployments using
   `PORT` or production mode disable the subscription endpoint. Static and hosted
-  pages can still use Claude or local lookups.
+  pages can still use Claude or local lookups. On such a page ChatGPT (and
+  Ollama, which needs localhost) is greyed out in AI settings, and a browser that
+  would have defaulted to it starts in local lookups with a line under the welcome
+  saying to choose Claude. It never switches to Claude by itself — that is paid
+  per call, so a saved key alone does not start billing. The saved preference is
+  kept, so the same browser still gets ChatGPT on the local app.
 - **Ollama** — run the Ollama service locally and open Aware on localhost.
   Choose Find models and select an installed model supporting structured
   responses. Images require vision support. On-device mode restricts the
@@ -222,6 +227,11 @@ tooltip. "It still does that after the fix" is otherwise unanswerable.
 ### Several images at once
 
 Up to six images per turn — file picker, paste, or dropped onto the chat panel.
+A photo too big for the API's 5 MB limit is shrunk in the browser to a JPEG that
+fits — a long edge of 3000 px first, stepping down only as far as needed — and the
+chat says so. Its EXIF (GPS, capture time) is read from the original file before
+that, since a re-encoded image carries none. Files over 60 MB are refused, as a
+phone browser can run out of memory decoding them.
 They are numbered in the order they were attached, and that numbering is the same
 everywhere: in the composer strip, in the line preceding each image block in the
 API request, in the task text, and in the `image` parameter that `annotate_image`,
