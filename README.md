@@ -1,4 +1,28 @@
-# Aware — OSINT Tool Concierge
+# Aware · Investigation workspace
+
+## Workspace controls
+
+Open **Investigation** for chat and **Tools** for the directory. Choose from
+Watchtower, Obsidian, Argus, Spectre, Blacksite and Redacted in the header.
+On small screens the colour swatch opens the picker.
+
+- **Alt+F** fills the screen with chat. Escape restores the workspace.
+  **Alt+M** toggles the monitor. Dock it at the side or bottom, drag its
+  divider or use the arrow keys there. The monitor overlays chat on phones.
+- **Activity** lists timestamped calls, results and errors. Pause freezes the
+  feed only. **Strategy** summarizes the purposes of tool calls and public
+  progress updates. **Evidence** lists findings. **Visuals** opens the zoomable
+  gallery. Select a graph node to highlight co-occurrences, not proven relationships.
+- **Depth** limits requests to local Codex per ChatGPT message. Drag from 2 to
+  26, with Deep (16) as the default. Aware can finish early. The final available
+  request is reserved for a report. Parallel tool calls share a round. Model
+  requests are not a measurement of subscription balance or tokens.
+- **Cases** saves a named copy in this browser's IndexedDB, including attachments,
+  tool outputs and conversation history. Save before reloading or switching cases.
+  Save again to retain later work. Use the same engine to resume model history.
+  Deleting a copy removes it from the case library. Data is not encrypted by
+  the app. Use a trusted browser profile. The monitor download button exports a
+  Markdown report with evidence and source details, without embedded photos.
 
 A single-page website that puts an OSINT (open-source intelligence) toolkit behind
 one AI chatbot. Inspired by curated toolkit pages like

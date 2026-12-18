@@ -17,7 +17,7 @@ const state = {
   attachedImages: [],
   sentImages: [],   // the set handed to the agent on the last turn
   fontStep: Math.min(5, Math.max(0, parseInt(localStorage.getItem("aware_font_step") ?? "1", 10) || 0)),
-  chatWidth: localStorage.getItem("aware_chat_width") === "wide" ? "wide" : "normal"
+  depth: depthLimit(Number(localStorage.getItem("aware_depth")))
 };
 
 const els = {};
@@ -34,15 +34,8 @@ document.addEventListener("DOMContentLoaded", () => {
   wireChat();
   wireSettings();
   wireChatPrefs();
+  Workspace.init();
   updateModeBadge();
-  pushBotMessage(
-    `Welcome to **Aware** — a single concierge for the OSINT toolkit. I have ${OSINT_TOOLS_FLAT.length} tools ` +
-    `across ${OSINT_CATEGORIES.length} categories indexed. Tell me what you're investigating, or click a suggestion below.\n\n` +
-    `I can also run **live lookups** — drop an IP, domain, Bitcoin address, or email into the chat and I'll actually ` +
-    `query DNS, ipinfo.io, crt.sh, urlscan.io and blockchain.info for you (add your own Shodan/VirusTotal/AbuseIPDB/` +
-    `Etherscan/HIBP key in AI settings for more).`,
-    []
-  );
 });
 
 function cacheEls() {
@@ -126,12 +119,7 @@ function setActivePill(id) {
 }
 
 function searchFilteredTools(term) {
-  const tokens = tokenize(term);
-  return OSINT_TOOLS_FLAT
-    .map(tool => ({ tool, score: scoreTool(tool, tokens) }))
-    .filter(s => s.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .map(s => s.tool);
+  return searchTools(term, OSINT_TOOLS_FLAT.length);
 }
 
 // With ~3.5k tools, rendering every card up front would put tens of thousands of
@@ -394,7 +382,7 @@ function renderEntityBoard(board) {
 
   const edgeSvg = links.map(l => {
     const p = at(index.get(l.a)), q = at(index.get(l.b));
-    return `<line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${q.x.toFixed(1)}" y2="${q.y.toFixed(1)}"
+    return `<line data-a="${index.get(l.a)}" data-b="${index.get(l.b)}" x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${q.x.toFixed(1)}" y2="${q.y.toFixed(1)}"
       stroke="var(--border)" stroke-width="${Math.min(2, 0.6 + l.count * 0.3).toFixed(1)}" opacity="0.75"/>`;
   }).join("");
 
@@ -403,7 +391,7 @@ function renderEntityBoard(board) {
     const ink = ENTITY_INK[e.type] || "#94a3b8";
     const right = p.x >= cx;
     const label = truncate(e.value, 16);
-    return `<g>
+    return `<g data-node="${i}" tabindex="0" role="button" aria-label="${escapeHtml(e.value)}">
       <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${(3 + Math.min(e.sources.length, 3)).toFixed(1)}"
         fill="${ink}"><title>${escapeHtml(e.value)} — ${escapeHtml(e.sources.join(", "))}</title></circle>
       <text x="${(p.x + (right ? 8 : -8)).toFixed(1)}" y="${(p.y + 3).toFixed(1)}"
@@ -430,6 +418,7 @@ function renderEntityBoard(board) {
         ${edgeSvg}${nodeSvg}
       </svg>
     </div>
+    <div class="graph-detail" aria-live="polite">Select a node to inspect its sources and shared results.</div>
     <div class="board-groups">${groups}</div>
     <p class="board-note">Each entry names the tool that produced it. A line links two entities that
       came back from the same lookup — the only relation the data supports.
@@ -442,6 +431,7 @@ function renderEntityBoard(board) {
 function wireChat() {
   els.chatForm.addEventListener("submit", async e => {
     e.preventDefault();
+    if (state.running) return;
     const text = els.chatInput.value.trim();
     if (!text && !state.attachedImages.length) return;
     els.chatInput.value = "";
@@ -457,15 +447,6 @@ function wireChat() {
 
   wireAttach();
 
-  const suggestions = [
-    "Investigate a person",
-    "Trace a username",
-    "Verify a photo",
-    "Live-check a domain: example.com",
-    "Live-check an IP: 8.8.8.8",
-    "Trace a crypto wallet"
-  ];
-  els.suggestions.innerHTML = "";
   const reset = document.createElement("button");
   reset.type = "button";
   reset.className = "suggestion-chip";
@@ -476,21 +457,11 @@ function wireChat() {
     state.agentHistory = [];
     state.sentImages = [];
     setInvestigationMetadata([]);
+    Workspace.reset();
     pushBotMessage("**New case** · Earlier messages and photos will stay on screen and won't be sent with this case.", []);
   });
   els.newCase = reset;
-  els.suggestions.appendChild(reset);
-  for (const s of suggestions) {
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.className = "suggestion-chip";
-    chip.textContent = s;
-    chip.addEventListener("click", async () => {
-      pushUserMessage(s);
-      await handleUserQuery(s);
-    });
-    els.suggestions.appendChild(chip);
-  }
+  document.getElementById("newCaseSlot").append(reset);
 }
 
 /* ---------------- Image attachment ---------------- */
@@ -662,10 +633,12 @@ async function handleUserQuery(text) {
     if (images.length) state.sentImages = images;
     clearAttachment();
     state.running = els.newCase.disabled = true;
+    Workspace.busy(true);
     try {
       await runAgentTask(text, images);
     } finally {
       state.running = els.newCase.disabled = false;
+      Workspace.busy(false);
     }
     return;
   }
@@ -745,6 +718,7 @@ async function runAgentTask(text, images) {
   try {
     await runInvestigation({
       engine: state.engine,
+      depth: state.depth,
       autoScene: state.autoScene,
       apiKey: state.engine === "claude" ? state.apiKey : "",
       model: state.engine === "claude" ? state.model : "chatgpt",
@@ -769,6 +743,7 @@ async function runAgentTask(text, images) {
 
 /** A live-updating bubble showing each step the agent takes. */
 function createTraceBubble() {
+  Workspace.record({type:"start"});
   const id = `msg-${++msgCounter}`;
   const wrap = document.createElement("div");
   wrap.className = "msg msg-bot msg-trace";
@@ -780,6 +755,9 @@ function createTraceBubble() {
   const steps = wrap.querySelector(".trace-steps");
   const clueTables = new Map();
   const status = wrap.querySelector(".trace-status");
+  const meter = document.createElement("span");
+  meter.className = "call-count";
+  status.after(meter);
 
   const add = html => {
     const d = document.createElement("div");
@@ -791,9 +769,11 @@ function createTraceBubble() {
 
   return {
     push(ev) {
+      if (ev.type === "thinking") return;
+      Workspace.record(ev);
       switch (ev.type) {
-        case "thinking":
-          add(`<details class="trace-thinking"><summary>Reasoning</summary><div>${mdLiteToHtml(ev.text)}</div></details>`);
+        case "budget":
+          meter.textContent = ev.used + " / " + ev.limit + " calls";
           break;
         case "tool_call":
           // The handoff renders its own card right below with the same details —
@@ -830,7 +810,7 @@ function createTraceBubble() {
         }
         case "entities": {
           const node = renderEntityBoard(ev.board);
-          if (node) { steps.appendChild(node); scrollChatToBottom(); }
+          if (node) { steps.appendChild(node); Workspace.diagram(node, "Evidence graph"); scrollChatToBottom(); }
           break;
         }
         case "cost": {
@@ -916,6 +896,8 @@ function createTraceBubble() {
       else if (spec.type === "triangulation") node = renderTriangulation(spec);
       if (!node) return false;
       if (!node.isConnected) steps.appendChild(node);
+      Workspace.record({type:"visual", spec});
+      Workspace.diagram(node, spec.title || ({annotations:"Annotated photo", clues:"Scene evidence", triangulation:"Location diagram"})[spec.type]);
       scrollChatToBottom();
       return true;
     },
@@ -926,6 +908,7 @@ function createTraceBubble() {
      * (or {skipped:true}), which the agent receives as the tool's result.
      */
     requestManual(req) {
+      Workspace.record({type:"manual", text:req.why});
       status.textContent = "⏸ Waiting for you";
       return new Promise(resolve => {
         const card = document.createElement("div");
@@ -989,6 +972,7 @@ function createTraceBubble() {
       });
     },
     finish(ok = true) {
+      Workspace.record({type:"finish", ok});
       status.textContent = ok ? "🔎 Investigation complete" : "Investigation interrupted";
       scrollChatToBottom();
     }
@@ -1528,6 +1512,8 @@ function truncate(s, n) {
 
 let msgCounter = 0;
 function pushUserMessage(text, images = []) {
+  Workspace.chat();
+  Workspace.record({type:"user", text, images:images.map(({data,media_type,name,metadata})=>({data,media_type,name,metadata}))});
   const div = document.createElement("div");
   div.className = "msg msg-user";
   const list = Array.isArray(images) ? images : [images];
@@ -1553,6 +1539,7 @@ function pushUserMessage(text, images = []) {
 }
 
 function pushBotMessage(text, toolCards = [], loading = false) {
+  if (!loading) Workspace.record({type:"bot",text});
   const id = `msg-${++msgCounter}`;
   const wrap = document.createElement("div");
   wrap.className = "msg msg-bot" + (loading ? " loading" : "");
@@ -1564,6 +1551,7 @@ function pushBotMessage(text, toolCards = [], loading = false) {
 }
 
 function replaceMessage(id, text, toolCards = []) {
+  Workspace.record({type:"bot", text});
   const el = document.getElementById(id);
   if (!el) return;
   el.classList.remove("loading");
@@ -1587,6 +1575,7 @@ function replaceMessageRaw(id, html) {
   if (!el) return;
   el.classList.remove("loading");
   el.innerHTML = html;
+  Workspace.record({type:"bot", text:el.innerText});
   scrollChatToBottom();
 }
 
@@ -1668,7 +1657,7 @@ function scrollChatToBottom() {
 function escapeHtml(str) {
   const div = document.createElement("div");
   div.textContent = str;
-  return div.innerHTML;
+  return div.innerHTML.replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 
 /* ---------------- Settings / AI mode ---------------- */
@@ -1751,7 +1740,7 @@ function wireSettings() {
 const WORKER_MODEL = "claude-haiku-4-5";
 
 const FONT_STEPS = [13, 14, 16, 18, 20, 22];
-const CHAT_WIDTHS = { normal: "460px", wide: "40vw" };
+
 
 /**
  * Text size and chat width, persisted per browser. Both drive CSS variables so
@@ -1760,10 +1749,10 @@ const CHAT_WIDTHS = { normal: "460px", wide: "40vw" };
 function applyChatPrefs() {
   const root = document.documentElement;
   root.style.setProperty("--chat-fs", `${FONT_STEPS[state.fontStep]}px`);
-  root.style.setProperty("--chat-w", CHAT_WIDTHS[state.chatWidth] || CHAT_WIDTHS.normal);
+
   if (els.fontDown) els.fontDown.disabled = state.fontStep === 0;
   if (els.fontUp) els.fontUp.disabled = state.fontStep === FONT_STEPS.length - 1;
-  if (els.widenChat) els.widenChat.classList.toggle("active", state.chatWidth === "wide");
+
 }
 
 function wireChatPrefs() {
@@ -1774,22 +1763,15 @@ function wireChatPrefs() {
   };
   els.fontDown.addEventListener("click", () => step(-1));
   els.fontUp.addEventListener("click", () => step(1));
-  els.widenChat.addEventListener("click", () => {
-    state.chatWidth = state.chatWidth === "wide" ? "normal" : "wide";
-    localStorage.setItem("aware_chat_width", state.chatWidth);
-    applyChatPrefs();
-    // The sticky toolbar's height depends on how the pills wrap, which changes
-    // with the directory column's new width.
-    syncToolbarOffset();
-  });
   applyChatPrefs();
 }
 
 function updateModeBadge() {
+  document.getElementById("depthBar").hidden = state.engine !== "chatgpt";
   const base = state.engine === "chatgpt"
     ? (Proxy.localChat ? "ChatGPT · Subscription" : "ChatGPT · Local server required")
     : aiEnabled() ? `AI mode · ${state.model}` : "Local mode";
-  els.modeBadge.textContent = Proxy.available ? `${base} · proxy` : base;
+  els.modeBadge.textContent = base;
   els.modeBadge.classList.toggle("ai-on", aiEnabled());
   els.modeBadge.title = (Proxy.available
     ? "Served by server.js — lookups run server-side, so CORS-blocked sources work"

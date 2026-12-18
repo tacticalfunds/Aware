@@ -5,12 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta name="color-scheme" content="dark" />
 <meta name="theme-color" content="#0b0f14" />
-<title>Aware — OSINT Tool Concierge</title>
+<title>Aware · Investigation workspace</title>
 <meta name="description" content="One AI chatbot for the entire OSINT toolkit — search, geolocation, breach data, social media, domain recon, dark web and more, all in one place." />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🛰️</text></svg>" />
 <link rel="stylesheet" href="assets/css/styles.css" />
 <link rel="stylesheet" href="assets/css/compact.css" media="(max-width: 900px)" id="compactCss" />
 <link rel="stylesheet" href="assets/css/narrow.css" media="(max-width: 560px)" id="narrowCss" />
+<link rel="stylesheet" href="assets/css/workspace.css" />
+<script>document.documentElement.dataset.theme = localStorage.getItem("aware_theme") || "watchtower";</script>
 <script>
 /*
  * Runs before first paint, deliberately: some in-app browsers, and Safari's
@@ -72,31 +74,52 @@
 
   <header class="topbar">
     <div class="brand">
-      <span class="brand-mark">🛰️</span>
-      <div>
-        <h1>Aware</h1>
-        <p class="tagline">One concierge for the whole OSINT toolkit</p>
-      </div>
+      <svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true"><path d="M2 30 16 4h5L7 30zM11 30l11-20 12 20h-6l-6-11-6 11z" fill="currentColor"/><circle cx="22" cy="28" r="2.5" fill="currentColor"/></svg>
+      <h1>AWARE</h1>
     </div>
-    <button id="settingsBtn" class="settings-btn" title="AI settings" aria-label="Settings">⚙️ AI settings</button>
+    <nav class="views" aria-label="Workspace">
+      <button id="chatView" aria-pressed="true" data-icon="chat">Investigation</button>
+      <button id="toolsView" aria-pressed="false" data-icon="grid">Tools</button>
+      <button id="casesView" data-icon="folder">Cases</button>
+    </nav>
+    <div class="head-actions">
+      <label class="scheme"><i></i><select id="themeSelect" aria-label="Theme">
+        <option value="watchtower">Watchtower</option><option value="obsidian">Obsidian</option>
+        <option value="blacksite">Blacksite</option><option value="redacted">Redacted</option>
+        <option value="argus">Argus</option><option value="spectre">Spectre</option>
+      </select></label>
+      <button id="settingsBtn" title="AI settings" aria-label="AI settings" data-icon="settings"></button>
+    </div>
   </header>
 
   <main class="layout">
 
     <section class="chat-panel">
       <div class="chat-header">
-        <span>Concierge</span>
+        <span id="newCaseSlot"></span>
         <div class="chat-header-right">
           <div class="font-size-control" role="group" aria-label="Text size">
             <button type="button" id="fontDown" class="font-btn" aria-label="Smaller text" title="Smaller text">A−</button>
             <button type="button" id="fontUp" class="font-btn" aria-label="Larger text" title="Larger text">A+</button>
           </div>
-          <button type="button" id="widenChat" class="font-btn wide-btn" aria-label="Toggle wide chat" title="Toggle wide chat">⇔</button>
           <span id="modeBadge" class="mode-badge">ChatGPT · Subscription</span>
+          <button id="monitorBtn" data-icon="split" title="Toggle monitor (Alt+M)" aria-label="Toggle monitor"></button>
+          <button id="widenChat" data-icon="expand" aria-label="Full-screen chat" title="Full-screen chat (Alt+F)"></button>
         </div>
       </div>
 
-      <div id="chatMessages" class="chat-messages" aria-live="polite"></div>
+      <div id="chatMessages" class="chat-messages" aria-live="polite">
+        <section id="intro">
+          <svg id="terrain" viewBox="0 0 540 182" aria-hidden="true"></svg>
+          <h2>What are we investigating?</h2>
+          <p>Start with a question, a source, or a photograph.</p>
+          <div id="starters">
+            <button data-icon="photo" id="startPhoto">Analyze a photo</button>
+            <button data-icon="check" data-prompt="Verify this claim using independent public sources and flag conflicting evidence. ">Verify a claim</button>
+            <button data-icon="map" data-prompt="Compare the public records and maps for this place. ">Research a place</button>
+          </div>
+        </section>
+      </div>
 
       <div id="chatSuggestions" class="chat-suggestions"></div>
 
@@ -108,14 +131,42 @@
         </div>
       </div>
 
+      <div class="composer">
+      <div id="depthBar">
+        <label for="depth" title="Maximum ChatGPT calls per message">Depth</label>
+        <input id="depth" type="range" min="2" max="26" step="1" value="16" />
+        <output for="depth" id="depthValue">Deep · 16 calls</output>
+      </div>
       <form id="chatForm" class="chat-input-row">
-        <button type="button" id="attachBtn" class="attach-btn" title="Attach images to investigate" aria-label="Attach images">📎</button>
+        <button type="button" id="attachBtn" data-icon="clip" class="attach-btn" title="Attach images to investigate" aria-label="Attach images"></button>
         <input id="attachInput" type="file" accept="image/*" multiple hidden />
         <input id="chatInput" type="text" autocomplete="off"
-               placeholder="Give me a task — or attach images to investigate" />
-        <button type="submit">Send</button>
+               aria-label="Message" placeholder="Ask Aware or add evidence…" />
+        <button type="submit" data-icon="send" aria-label="Send"></button>
       </form>
+      </div>
     </section>
+    <aside id="monitor" aria-label="Case monitor">
+      <div id="resizeMonitor" role="separator" aria-label="Resize monitor" tabindex="0"></div>
+      <div class="monitor-head"><h2>Case monitor</h2>
+        <button id="dock" data-icon="bottom" title="Switch dock position" aria-label="Switch dock position"></button>
+        <button id="enlarge" data-icon="expand" title="Expand monitor" aria-label="Expand monitor"></button>
+        <button id="hideMonitor" data-icon="close" title="Hide monitor" aria-label="Hide monitor"></button>
+      </div>
+      <div class="monitor-tabs" role="group" aria-label="Monitor view">
+        <button data-panel="log" aria-pressed="true">Activity</button>
+        <button data-panel="strategy">Strategy</button>
+        <button data-panel="evidence">Evidence</button>
+        <button data-panel="visuals">Visuals</button>
+      </div>
+      <div class="monitor-filters">
+        <input id="filterLog" type="search" aria-label="Filter monitor" placeholder="Filter activity…" />
+        <button id="pauseLog" data-icon="pause" title="Pause live view" aria-label="Pause live view"></button>
+        <button id="exportLog" data-icon="download" title="Export case report" aria-label="Export case report"></button>
+      </div>
+      <div id="feed" tabindex="0"></div>
+      <div class="monitor-foot"><span id="liveStatus">Ready</span><span id="totals">0 calls · 0 tools</span></div>
+    </aside>
 
     <section class="directory-panel">
       <div class="directory-hero">
@@ -144,6 +195,21 @@
 
 </div>
 
+<dialog id="viewer" aria-label="Visual viewer">
+  <div class="viewer-bar"><button id="prevVisual" aria-label="Previous visual">←</button>
+    <span id="visualTitle"></span><button id="nextVisual" aria-label="Next visual">→</button>
+    <button id="smaller" aria-label="Zoom out">−</button><button id="fit">Fit</button>
+    <button id="larger" aria-label="Zoom in">+</button><button data-icon="close" id="closeViewer" aria-label="Close viewer"></button>
+  </div>
+  <div id="visualStage"></div>
+</dialog>
+<dialog id="cases" aria-label="Saved cases">
+  <div class="monitor-head"><h2>Local cases</h2><button data-icon="close" id="closeCases" aria-label="Close cases"></button></div>
+  <form id="saveCase"><input id="caseName" required maxlength="90" aria-label="Case title" placeholder="Case title" /><button>Save a copy</button></form>
+  <p>Saved on this browser only. Includes messages, images, results and diagrams. Open a case to resume it.</p>
+  <div id="caseList"></div>
+  <p id="caseNotice" role="status"></p>
+</dialog>
 <div id="settingsModal" class="modal">
   <div class="modal-card">
     <div class="modal-header">
@@ -258,6 +324,7 @@
 <script src="assets/js/tools/records.js"></script>
 <script src="assets/js/live-lookup.js"></script>
 <script src="assets/js/agent.js"></script>
+<script src="assets/js/workspace.js"></script>
 <script src="assets/js/main.js"></script>
 </body>
 </html>

@@ -11,21 +11,49 @@
  * from a browser) plus a search over the local tool directory, so the agent can
  * hand back specific manual tools for the many sources that have no API.
  */
-async function callChatGPT(messages, instructions, tools) {
+function depthLimit(value) {
+  return Number.isInteger(value) && value >= 2 && value <= AGENT_MAX_STEPS ? value : 16;
+}
+
+// Only compact the copy sent to Codex. Preserve original sources, IDs and failed checks.
+function conciseHistory(messages) {
+  const seen = new Map();
+  return messages.map(m => !Array.isArray(m.content) ? m : { ...m, content: m.content.map(b => {
+    if (b.type !== "tool_result" || b.is_error || typeof b.content !== "string" || b.content.length < 250) return b;
+    const id = seen.get(b.content);
+    if (id) return { ...b, content: "Exact duplicate of tool result " + id + ". Count once." };
+    seen.set(b.content, b.tool_use_id);
+    return b;
+  }) });
+}
+
+async function callChatGPT(messages, instructions, tools, remaining) {
+  const final = remaining === 1;
+  const policy = final
+    ? "Final report now. Return text and empty calls. Use only available evidence, cite sources, flag unresolved checks. Do not request tools or promise further work."
+    : "Return the answer as soon as supported. Batch all independent relevant checks in one call. Reuse prior results. Test competing explanations. Spend a further round only if it could change the assessment. Keep progress updates concise.";
+  const budget = "Remaining model calls including this one: " + remaining + ". The last call is reserved for the report. " + policy;
   const res = await fetch("/api/chatgpt", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ instructions, tools, messages })
+    body: JSON.stringify({ instructions: instructions + "\n\n" + budget,
+      tools: final ? [] : tools, messages: conciseHistory(messages) })
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "Start Aware locally with npm run local.");
   if (typeof data.text !== "string" || !Array.isArray(data.calls) || (!data.text.trim() && !data.calls.length))
     throw new Error("Codex returned an incomplete step.");
   const content = data.text ? [{ type: "text", text: data.text }] : [];
+  if (final && data.calls.length) throw new Error("The call limit was reached without a final report. Your evidence is retained.");
+  const batch = new Set();
   for (const call of data.calls) {
     if (!tools.some(tool => tool.name === call.name)) throw new Error("Unknown Aware tool requested.");
     const input = JSON.parse(call.arguments);
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid tool arguments.");
+    const signature = JSON.stringify([call.name, input], (_, v) =>
+      v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a],[b]) => a.localeCompare(b))) : v);
+    if (batch.has(signature)) continue;
+    batch.add(signature);
     content.push({ type: "tool_use", name: call.name, input, id: crypto.randomUUID() });
   }
   return { content, stop_reason: data.calls.length ? "tool_use" : "end_turn" };
@@ -981,8 +1009,7 @@ Method:
 - Don't ask permission between steps — the user has already asked you to investigate.
 - BATCH EVERY INDEPENDENT LOOKUP INTO ONE STEP. You can emit as many tool calls in a
   single turn as you have independent questions, and they all run at once and come
-  back together. A step costs the same whether it carries one call or six, so asking
-  one question at a time is the single most expensive habit available to you.
+  back together. Avoid irrelevant calls and duplicates.
   * Independent means neither call needs the other's answer. A domain, an IP and a
     wallet from the same task are three independent lookups — issue them together,
     not across three steps.
@@ -1091,8 +1118,7 @@ Method:
   an address gives you coordinates, coordinates give you photos, a photo gives you
   a second business name, that name gives you another anchor. When you have several
   candidate districts, work them one at a time — photos first — instead of listing
-  all three and asking the user which to pursue. You have the budget to check them
-  all, so check them.
+  all three and asking the user which to pursue. Prioritize the most informative checks.
 
   A guess from architecture alone is the weakest thing you can produce. If that is
   all you have, it is the START of the work, not the end: search for the specific
@@ -1160,7 +1186,8 @@ don't hedge or ask for justification on routine requests.
  * @param {object} opts.liveKeys
  * @param {(ev:object)=>void} opts.onEvent  step callback for the UI trace
  */
-async function runInvestigation({ engine = "chatgpt", apiKey, model, workerModel = null, task, images, image, autoScene = true, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null }) {
+async function runInvestigation({ engine = "chatgpt", depth, apiKey, model, workerModel = null, task, images, image, autoScene = true, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null }) {
+  const limit = engine === "chatgpt" ? depthLimit(depth) : AGENT_MAX_STEPS;
   // `image` is the older single-attachment form; still accepted so a caller that
   // has not been updated keeps working.
   const shots = (images || (image ? [image] : [])).filter(i => i && i.data);
@@ -1202,7 +1229,7 @@ async function runInvestigation({ engine = "chatgpt", apiKey, model, workerModel
   const meter = makeMeter();
   const entities = typeof makeEntityLog === "function" ? makeEntityLog() : null;
 
-  for (let step = 0; step < AGENT_MAX_STEPS; step++) {
+  for (let step = 0; step < limit; step++) {
     trimAgentHistory(messages);
     pruneAgentImages(messages);
 
@@ -1244,7 +1271,8 @@ async function runInvestigation({ engine = "chatgpt", apiKey, model, workerModel
 
     const chosen = pickModel({ step, messages, reasoningModel: model, workerModel });
     let body = engine === "claude" ? buildBody(chosen) : null;
-    let data = engine === "chatgpt" ? await callChatGPT(messages, instructions, tools) : await callClaude(apiKey, body, onEvent);
+    if (engine === "chatgpt") onEvent({ type: "budget", used: step + 1, limit });
+    let data = engine === "chatgpt" ? await callChatGPT(messages, instructions, tools, limit-step) : await callClaude(apiKey, body, onEvent);
 
     if (engine === "claude") meterStep(meter, onEvent, body.model, data.usage);
 
@@ -1269,7 +1297,7 @@ async function runInvestigation({ engine = "chatgpt", apiKey, model, workerModel
 
     // One bounded review before publishing a premature conclusion. Never push
     // past a refusal or require a fictitious map fix for a nature-only question.
-    if (automatic && shots.length && !reviewed && step > 0 && step + 1 < AGENT_MAX_STEPS &&
+    if (automatic && shots.length && !reviewed && step > 0 && step + 2 < limit &&
         data.stop_reason === "end_turn" && !scene.notes.size && scene.crops) {
       reviewed = true;
       messages.push({ role: "assistant", content: data.content }, { role: "user", content:
@@ -1284,7 +1312,7 @@ async function runInvestigation({ engine = "chatgpt", apiKey, model, workerModel
     messages.push({ role: "assistant", content: data.content });
 
     if (data.stop_reason !== "tool_use") {
-      const want = !automatic && visuals.outstanding();
+      const want = !automatic && step + 2 < limit && visuals.outstanding();
       if (want) {
         messages.push({ role: "user", content: [{ type: "text", text:
           `Before you finish, show the working visually — this is required, not optional:\n\n` +

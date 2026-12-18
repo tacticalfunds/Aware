@@ -192,8 +192,9 @@ function scoreTool(tool, tokens) {
 function searchTools(query, limit = 6) {
   const tokens = tokenize(query);
   if (tokens.length === 0) return [];
+  const exact = query.trim().toLowerCase();
   const scored = OSINT_TOOLS_FLAT
-    .map(tool => ({ tool, score: scoreTool(tool, tokens) }))
+    .map(tool => ({ tool, score: tool.name.toLowerCase() === exact ? Number.MAX_SAFE_INTEGER : scoreTool(tool, tokens) }))
     .filter(s => s.score > 0)
     .sort((a, b) => b.score - a.score);
   return scored.slice(0, limit).map(s => s.tool);
