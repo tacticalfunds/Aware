@@ -4,6 +4,7 @@ const state = {
   activeCategory: "all",
   searchTerm: "",
   engine: localStorage.getItem("aware_engine") || "chatgpt",
+  autoScene: localStorage.getItem("aware_auto_scene") !== "off",
   apiKey: localStorage.getItem("aware_api_key") || "",
   model: localStorage.getItem("aware_model") || "claude-sonnet-5",
   routing: localStorage.getItem("aware_routing") === "on" ? "on" : "off",
@@ -465,6 +466,20 @@ function wireChat() {
     "Trace a crypto wallet"
   ];
   els.suggestions.innerHTML = "";
+  const reset = document.createElement("button");
+  reset.type = "button";
+  reset.className = "suggestion-chip";
+  reset.textContent = "New case";
+  reset.title = "Keep the visible transcript and start with fresh model context";
+  reset.addEventListener("click", () => {
+    if (state.running) return;
+    state.agentHistory = [];
+    state.sentImages = [];
+    setInvestigationMetadata([]);
+    pushBotMessage("**New case** · Earlier messages and photos will stay on screen and won't be sent with this case.", []);
+  });
+  els.newCase = reset;
+  els.suggestions.appendChild(reset);
   for (const s of suggestions) {
     const chip = document.createElement("button");
     chip.type = "button";
@@ -554,13 +569,14 @@ function loadAttachment(file) {
 
   // EXIF must be read from the file itself — the vision API only sees pixels, so
   // without this the embedded GPS and capture time would be silently discarded.
-  extractImageMetadata(file).then(md => {
+  const metadataReady = extractImageMetadata(file).then(md => {
     entry.metadata = md;
+    if (!state.attachedImages.includes(entry)) return;
     if (md) {
       const which = state.attachedImages.length > 1 ? ` in **${entry.name}**` : " in this image";
       pushBotMessage(`📷 **Metadata found${which}:**\n` + formatImageMetadata(md), []);
     }
-  });
+  }).catch(() => { entry.metadata = null; });
 
   /*
    * Reading a file is asynchronous, and Send does not wait for the DOM — hitting
@@ -568,7 +584,7 @@ function loadAttachment(file) {
    * every image. They were filtered out silently, so the user's own bubble showed
    * the photos while the agent was handed none and investigated the text alone.
    */
-  entry.ready = new Promise(resolve => {
+  const pixelsReady = new Promise(resolve => {
     const reader = new FileReader();
     reader.onload = () => {
       const url = String(reader.result);
@@ -586,6 +602,7 @@ function loadAttachment(file) {
     };
     reader.readAsDataURL(file);
   });
+  entry.ready = Promise.all([metadataReady, pixelsReady]);
 }
 
 /** Waits for every in-flight file read, so a fast Send still carries the images. */
@@ -636,11 +653,20 @@ async function handleUserQuery(text) {
     if (images.length) return;
   }
   if (aiEnabled()) {
+    if (state.running) {
+      pushBotMessage("An investigation is still running. Please resend that message when it finishes.", []);
+      return;
+    }
     // Keep a copy: the composer is cleared on send, but annotate_image draws over
     // these later in the run.
     if (images.length) state.sentImages = images;
     clearAttachment();
-    await runAgentTask(text, images);
+    state.running = els.newCase.disabled = true;
+    try {
+      await runAgentTask(text, images);
+    } finally {
+      state.running = els.newCase.disabled = false;
+    }
     return;
   }
 
@@ -713,12 +739,13 @@ function buildAgentTask(text, images) {
 async function runAgentTask(text, images) {
   // The image_metadata tool reads from here, so its numbering matches the
   // numbering the agent is given in the task text.
-  if (typeof setInvestigationMetadata === "function") setInvestigationMetadata(images);
+  if (typeof setInvestigationMetadata === "function") setInvestigationMetadata(state.sentImages);
 
   const trace = createTraceBubble();
   try {
     await runInvestigation({
       engine: state.engine,
+      autoScene: state.autoScene,
       apiKey: state.engine === "claude" ? state.apiKey : "",
       model: state.engine === "claude" ? state.model : "chatgpt",
       // Routing to a worker only makes sense when the chosen model is bigger
@@ -751,6 +778,7 @@ function createTraceBubble() {
   scrollChatToBottom();
 
   const steps = wrap.querySelector(".trace-steps");
+  const clueTables = new Map();
   const status = wrap.querySelector(".trace-status");
 
   const add = html => {
@@ -851,10 +879,43 @@ function createTraceBubble() {
     /** Renders an agent-produced visual into the trace. Returns false if it can't. */
     showVisual(spec) {
       let node = null;
+      if (spec.type === "clues") {
+        node = clueTables.get(spec.image) || document.createElement("section");
+        node.className = "scene-evidence";
+        const title = document.createElement("strong");
+        title.textContent = "Image " + spec.image + " · Evidence";
+        node.replaceChildren(title);
+        for (const row of spec.rows) {
+          const item = document.createElement("details");
+          const summary = document.createElement("summary");
+          summary.textContent = row.label + " — " + row.observation;
+          item.append(summary);
+          for (const [label, value] of [["Interpretation", row.interpretation], ["Check", row.check]]) {
+            const p = document.createElement("p");
+            const b = document.createElement("b");
+            b.textContent = label + " · ";
+            p.append(b, value);
+            item.append(p);
+          }
+          node.append(item);
+        }
+        clueTables.set(spec.image, node);
+      }
+      if (spec.type === "crop") {
+        node = document.createElement("details");
+        node.className = "scene-crop";
+        node.open = true;
+        const summary = document.createElement("summary");
+        summary.textContent = spec.title;
+        const img = document.createElement("img");
+        img.alt = spec.title;
+        img.src = "data:image/jpeg;base64," + spec.data;
+        node.append(summary, img);
+      }
       if (spec.type === "annotations") node = renderAnnotations(spec.regions, spec.image || 1);
       else if (spec.type === "triangulation") node = renderTriangulation(spec);
       if (!node) return false;
-      steps.appendChild(node);
+      if (!node.isConnected) steps.appendChild(node);
       scrollChatToBottom();
       return true;
     },
@@ -1625,6 +1686,7 @@ function wireSettings() {
   engine.addEventListener("change", showEngine);
   els.settingsBtn.addEventListener("click", () => {
     engine.value = state.engine;
+    document.getElementById("autoScene").checked = state.autoScene;
     showEngine();
     els.apiKeyInput.value = state.apiKey;
     els.modelSelect.value = state.model;
@@ -1639,7 +1701,12 @@ function wireSettings() {
     if (e.target === els.settingsModal) els.settingsModal.classList.remove("open");
   });
   els.saveSettings.addEventListener("click", () => {
-    if (engine.value !== state.engine) state.agentHistory = [];
+    if (engine.value !== state.engine) {
+      state.agentHistory = [];
+      state.sentImages = [];
+    }
+    state.autoScene = document.getElementById("autoScene").checked;
+    localStorage.setItem("aware_auto_scene", state.autoScene ? "on" : "off");
     state.engine = engine.value;
     localStorage.setItem("aware_engine", state.engine);
     state.apiKey = els.apiKeyInput.value.trim();

@@ -240,6 +240,34 @@ were there; images the user attached are never touched.
 
 ## Autonomous investigation
 
+### Photo investigations
+
+Attach a photo in either AI engine. **Investigate photos automatically** is on
+by default. The photo and its follow-ups use scene tools with no manual lookup
+prompts. Choose **New case** before changing subjects to reset model context
+while keeping the visible transcript. Clear the option in AI settings to use
+the broader assisted tool set. The current attachment set is numbered from 1.
+
+- **Inspect a region.** Up to eight crops per turn come from the original file.
+  The browser samples opaque pixels before JPEG export and shows the crop with
+  its median colour and channel ranges. Large selections are reduced to 768 px.
+- **Check wildlife.** A proposed scientific name and country can be checked via
+  [GBIF](https://techdocs.gbif.org/en/openapi/v1/occurrence). The browser sends
+  a taxon and country to GBIF. The model provider separately receives the
+  photo, crops and supplied metadata. Record counts reflect sampling effort.
+- **Check shadows.** SunCalc samples one UTC date by minute, a year in ten-minute
+  intervals, or a specified UTC clock time on each day. The ratio is ground
+  shadow length divided by vertical height. Perspective, slope and an unknown
+  camera orientation can make pixel measurements unusable. Matching dates are
+  possibilities, not proof of capture time.
+- **Record evidence.** Expand the observations in the chat to see what each
+  suggests and how to test it. The model decides which checks are relevant.
+  Results are scoped to this browser session. External data can be incomplete.
+
+Run `node --test` to check the tool loop and measurement logic without model calls.
+
+### General investigations
+
 Give the concierge a task and it runs the investigation itself: plans, calls tools,
 reads the results, follows the leads, and writes up what it found. Attach an image
 (button or paste) and it analyses that too. Every step is shown live in the chat —

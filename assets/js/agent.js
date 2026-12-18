@@ -11,11 +11,11 @@
  * from a browser) plus a search over the local tool directory, so the agent can
  * hand back specific manual tools for the many sources that have no API.
  */
-async function callChatGPT(messages) {
+async function callChatGPT(messages, instructions, tools) {
   const res = await fetch("/api/chatgpt", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ instructions: AGENT_SYSTEM, tools: AGENT_TOOLS, messages })
+    body: JSON.stringify({ instructions, tools, messages })
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "Start Aware locally with npm run local.");
@@ -23,7 +23,7 @@ async function callChatGPT(messages) {
     throw new Error("Codex returned an incomplete step.");
   const content = data.text ? [{ type: "text", text: data.text }] : [];
   for (const call of data.calls) {
-    if (!AGENT_TOOLS.some(tool => tool.name === call.name)) throw new Error("Unknown Aware tool requested.");
+    if (!tools.some(tool => tool.name === call.name)) throw new Error("Unknown Aware tool requested.");
     const input = JSON.parse(call.arguments);
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid tool arguments.");
     content.push({ type: "tool_use", name: call.name, input, id: crypto.randomUUID() });
@@ -444,6 +444,8 @@ async function callClaude(apiKey, body, onEvent) {
 // Grouped tool modules live in assets/js/tools/ and register themselves through
 // a {GROUP}_TOOLS / {GROUP}_EXECUTORS pair. Geolocation is the first such group.
 const TOOL_GROUPS = [
+  { tools: typeof SCENE_TOOLS !== "undefined" ? SCENE_TOOLS : [],
+    executors: typeof SCENE_EXECUTORS !== "undefined" ? SCENE_EXECUTORS : {} },
   { tools: typeof GEO_TOOLS !== "undefined" ? GEO_TOOLS : [],
     executors: typeof GEO_EXECUTORS !== "undefined" ? GEO_EXECUTORS : {} },
   { tools: typeof IMAGE_TOOLS !== "undefined" ? IMAGE_TOOLS : [],
@@ -1039,8 +1041,8 @@ Method:
   after moving the station is exactly the right way to show a candidate being
   discarded. If you truly cannot draw one — no image, or no coordinates found — say
   which and why in a single line.
-- On any image whose origin or location is unknown, run reverse_image_search early —
-  it queries five engines at once and is usually the fastest route to an answer.
+- In assisted mode reverse_image_search asks the user to check external engines manually.
+  A link alone is not a result.
   When the results come back, say explicitly what corroborates across two or more
   engines versus what only one returned, and treat a TinEye first-seen date that
   predates the image's claimed origin as a serious finding.
@@ -1158,7 +1160,7 @@ don't hedge or ask for justification on routine requests.
  * @param {object} opts.liveKeys
  * @param {(ev:object)=>void} opts.onEvent  step callback for the UI trace
  */
-async function runInvestigation({ engine = "chatgpt", apiKey, model, workerModel = null, task, images, image, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null }) {
+async function runInvestigation({ engine = "chatgpt", apiKey, model, workerModel = null, task, images, image, autoScene = true, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null }) {
   // `image` is the older single-attachment form; still accepted so a caller that
   // has not been updated keeps working.
   const shots = (images || (image ? [image] : [])).filter(i => i && i.data);
@@ -1186,6 +1188,16 @@ async function runInvestigation({ engine = "chatgpt", apiKey, model, workerModel
   messages.push({ role: "user", content });
   trimAgentHistory(messages);
 
+  // Reuse only user-supplied images on a follow-up, never a retrieved image or crop.
+  const latest = messages.slice().reverse().find(m => m.role === "user" &&
+    Array.isArray(m.content) && m.content.some(b => b.type === "image"));
+  const photos = latest?.content.filter(b => b.type === "image").map(b => b.source) || [];
+  const automatic = autoScene && photos.length > 0 && typeof SCENE_SYSTEM !== "undefined";
+  const scene = { crops: 0, notes: new Map() };
+  const sceneGroups = automatic ? [SCENE_TOOLS, GEO_TOOLS, VISUAL_TOOLS, METADATA_TOOLS, PHOTO_TOOLS] : [];
+  const tools = automatic ? sceneGroups.flat() : AGENT_TOOLS;
+  const instructions = automatic ? SCENE_SYSTEM : AGENT_SYSTEM;
+  let reviewed = false;
   const visuals = makeVisualWatch(shots.length);
   const meter = makeMeter();
   const entities = typeof makeEntityLog === "function" ? makeEntityLog() : null;
@@ -1203,7 +1215,7 @@ async function runInvestigation({ engine = "chatgpt", apiKey, model, workerModel
          * and costing most of a dollar.
          *
          * Every step of an investigation resends the whole prompt: the system
-         * prompt, all 48 tool schemas, and every prior turn. Uncached, a 10-step
+         * prompt, tool schemas, and every prior turn. Uncached, a 10-step
          * run bills that ~11.5k-token prefix ten times over at full input rate.
          * Caching does not stop the resending — it reprices it at 0.1x.
          *
@@ -1213,12 +1225,12 @@ async function runInvestigation({ engine = "chatgpt", apiKey, model, workerModel
          * marker; the conversation tail grows every turn and is left to the
          * top-level automatic breakpoint, which walks forward as it grows.
          */
-        system: [{ type: "text", text: AGENT_SYSTEM, cache_control: { type: "ephemeral" } }],
+        system: [{ type: "text", text: instructions, cache_control: { type: "ephemeral" } }],
         // 5-minute TTL (the default). A read refreshes the timer, and agent turns
         // take seconds, so the entry stays warm for a whole run; the 1-hour TTL
         // would only pay the 2x write premium for a window nothing here needs.
         cache_control: { type: "ephemeral" },
-        tools: AGENT_TOOLS,
+        tools,
         messages
       };
       // Haiku 4.5 predates adaptive thinking and the effort control; sending
@@ -1232,7 +1244,7 @@ async function runInvestigation({ engine = "chatgpt", apiKey, model, workerModel
 
     const chosen = pickModel({ step, messages, reasoningModel: model, workerModel });
     let body = engine === "claude" ? buildBody(chosen) : null;
-    let data = engine === "chatgpt" ? await callChatGPT(messages) : await callClaude(apiKey, body, onEvent);
+    let data = engine === "chatgpt" ? await callChatGPT(messages, instructions, tools) : await callClaude(apiKey, body, onEvent);
 
     if (engine === "claude") meterStep(meter, onEvent, body.model, data.usage);
 
@@ -1255,6 +1267,15 @@ async function runInvestigation({ engine = "chatgpt", apiKey, model, workerModel
       return;
     }
 
+    // One bounded review before publishing a premature conclusion. Never push
+    // past a refusal or require a fictitious map fix for a nature-only question.
+    if (automatic && shots.length && !reviewed && step > 0 && step + 1 < AGENT_MAX_STEPS &&
+        data.stop_reason === "end_turn" && !scene.notes.size && scene.crops) {
+      reviewed = true;
+      messages.push({ role: "assistant", content: data.content }, { role: "user", content:
+        "If appropriate, record the observed details with log_scene_clues and check the strongest alternative before your final report. Respect all restrictions." });
+      continue;
+    }
     for (const block of data.content || []) {
       if (block.type === "thinking" && block.thinking) onEvent({ type: "thinking", text: block.thinking });
       if (block.type === "text" && block.text) onEvent({ type: "text", text: block.text });
@@ -1263,7 +1284,7 @@ async function runInvestigation({ engine = "chatgpt", apiKey, model, workerModel
     messages.push({ role: "assistant", content: data.content });
 
     if (data.stop_reason !== "tool_use") {
-      const want = visuals.outstanding();
+      const want = !automatic && visuals.outstanding();
       if (want) {
         messages.push({ role: "user", content: [{ type: "text", text:
           `Before you finish, show the working visually — this is required, not optional:\n\n` +
@@ -1286,8 +1307,10 @@ async function runInvestigation({ engine = "chatgpt", apiKey, model, workerModel
     const results = await Promise.all(calls.map(async call => {
       onEvent({ type: "tool_call", name: call.name, input: call.input });
       try {
+        if (!tools.some(t => t.name === call.name)) throw Error("Tool unavailable in this mode.");
         const out = await executeAgentTool(call.name, call.input, liveKeys, {
-          onManualRequest,
+          photos, scene,
+          onManualRequest: automatic ? null : onManualRequest,
           onVisual: spec => {
             const shown = onVisual ? onVisual(spec) : false;
             if (shown !== false) visuals.markDrawn(spec.type);
