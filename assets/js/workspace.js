@@ -84,6 +84,8 @@ const Workspace = (() => {
     $("totals").textContent = calls + (calls===1?" call":" calls") + " · " + tools + (tools===1?" tool":" tools");
   }
   const purposes = {
+    discover_datasets:"Find a relevant public data source",query_dataset:"Check the selected constraints against the table",
+    wayback_history:"Check dates in the archive index",compare_leads:"Compare competing explanations",
     inspect_region:"Check a detail against the original pixels",
     log_scene_clues:"Separate observations from possible explanations",
     shadow_windows:"Test which dates and times fit the measured shadows",
@@ -101,7 +103,7 @@ const Workspace = (() => {
     const {type,name} = row;
     const strategy = tab === "strategy";
     if (tab === "visuals") return;
-    if (strategy && !["user","tool_call","retry","manual","error","refusal","text"].includes(type)) return;
+    if (strategy && name!=="compare_leads" && !["user","tool_call","retry","manual","error","refusal","text"].includes(type)) return;
     if (tab === "evidence" && !["tool_result","entities","visual","text","bot"].includes(type)) return;
     const title = name ? name.replaceAll("_"," ") : labels[type];
     let text = describe(row);
@@ -221,6 +223,36 @@ const Workspace = (() => {
     });
   }
   function notice(error){ $("caseNotice").textContent=error.message || String(error); }
+  function bytes(n){
+    return n<1048576?Math.ceil(n/1024)+" KiB":(n/1048576).toFixed(1)+" MiB";
+  }
+  // Save one binary copy per repeated image. Leave unrelated data fields intact.
+  async function pack(snapshot){
+    const images=[],indices=new Map();
+    const json=JSON.stringify(snapshot,function(key,v){
+      if(key!=="data"||typeof v!=="string"||v.length<1024||
+        !(this.type==="crop"||this.media_type?.startsWith?.("image/")))return v;
+      if(!indices.has(v)){indices.set(v,images.length);images.push(v)}
+      return {awarePhoto:indices.get(v)};
+    });
+    let file=new Blob([json]);
+    const gzip=typeof CompressionStream==="function" && typeof DecompressionStream==="function" && file.size>4096;
+    if(gzip)file=await new Response(file.stream().pipeThrough(new CompressionStream("gzip"))).blob();
+    const binary=images.map(data=>new Blob([Uint8Array.from(atob(data),c=>c.charCodeAt(0))]));
+    return {file,gzip,binary,size:file.size+binary.reduce((n,item)=>n+item.size,0)};
+  }
+  async function unpack(value){
+    if(!value)throw Error("Saved copy unavailable. Reopen the library.");
+    if(!value.file)return value;
+    const json=value.gzip?await new Response(value.file.stream().pipeThrough(new DecompressionStream("gzip"))).text():await value.file.text();
+    const images=await Promise.all(value.binary.map(blob=>new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(reader.result.split(",")[1]);
+      reader.onerror=()=>reject(reader.error);
+      reader.readAsDataURL(blob);
+    })));
+    return JSON.parse(json,(k,v)=>k==="data"&&Number.isInteger(v?.awarePhoto)?images[v.awarePhoto]:v);
+  }
   function reset(){
     Tables.clear();
     journal=[];gallery=[];calls=tools=0;
@@ -262,15 +294,21 @@ const Workspace = (() => {
   }
   async function listCases(){
     const keys=await storeCase(store=>store.getAllKeys());
+    const stored=keys.reduce((n,key)=>n+(key[2]||0),0);
+    $("storageInfo").textContent=keys.length+" copies · "+bytes(stored)+" recorded size";
+    if(navigator.storage?.estimate){
+      const storage=await navigator.storage.estimate().catch(()=>null);
+      if(storage?.quota)$("storageInfo").textContent+=" · "+bytes(storage.usage)+" used by this site";
+    }
     $("caseList").replaceChildren();
     if(!keys.length)$("caseList").append(el("p","No cases saved here yet."));
     for(const key of keys.reverse()){
       const item=el("div",null,"case-row");
-      const open=el("button",key[1]+" · "+new Date(key[0]).toLocaleString());
+      const open=el("button",key[1]+" · "+new Date(key[0]).toLocaleString()+(key[2]?" · "+bytes(key[2]):""));
       open.disabled=!!state.running;
       open.onclick=async()=>{
         if(journal.length&&!confirm("Replace the open case? Save a copy first to keep any unsaved changes."))return;
-        try { restore(await storeCase(s=>s.get(key))); } catch(e){notice(e)}
+        try { restore(await unpack(await storeCase(s=>s.get(key)))); } catch(e){notice(e)}
       };
       const remove=el("button","Delete");
       remove.onclick=async()=>{
@@ -296,7 +334,8 @@ const Workspace = (() => {
         const history=state.agentHistory.map(m=>!Array.isArray(m.content)?m:{
           ...m,content:m.content.filter(b=>!["thinking","redacted_thinking"].includes(b.type))
         });
-        await storeCase(s=>s.put({title,engine:state.engine,history,rows:journal},[Date.now(),title]));
+        const snapshot=await pack({title,engine:state.engine,history,rows:journal});
+        await storeCase(s=>s.put(snapshot,[Date.now(),title,snapshot.size]));
         await listCases();notice("Saved on this device.");
       }catch(err){notice(err)}
     };

@@ -310,6 +310,18 @@ filter and count distinct segment IDs.”
 
 ### General investigations
 
+The Strategy view includes the agent's public updates and the purpose of each
+tool call. For competing explanations the agent can call `compare_leads`.
+It references earlier tool results for support and conflict, records a proposed
+test for each explanation and rejects unknown IDs. Those checks validate the
+references, not the underlying claims. Wayback output lists **sampled** capture
+dates. Archive coverage alone does not establish when an event happened.
+
+The local case library deduplicates repeated image payloads and compresses large
+documents on browsers with gzip stream support. Sizes shown are payload estimates
+and site storage estimates. Cases remain until you remove them, clear browser
+data or the browser evicts site data. Export important reports separately.
+
 Give the concierge a task and it runs the investigation itself: plans, calls tools,
 reads the results, follows the leads, and writes up what it found. Attach an image
 (button or paste) and it analyses that too. Every step is shown live in the chat —
