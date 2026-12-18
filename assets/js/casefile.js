@@ -402,7 +402,7 @@ function sanitizeCase(raw) {
     kind: CASE_KIND,
     version: CASE_VERSION,
     title: cStr(raw.title, 90),
-    engine: ["chatgpt", "claude", "ollama"].includes(raw.engine) ? raw.engine : "chatgpt",
+    engine: ["chatgpt", "claude", "ollama", "local"].includes(raw.engine) ? raw.engine : "chatgpt",
     build: cStr(raw.build, 100) || null,
     notes: cStr(raw.notes, CASE_LIMITS.notes),
     notesSent: cStr(raw.notesSent, CASE_LIMITS.notes),
