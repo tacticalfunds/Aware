@@ -77,7 +77,14 @@ button svg,.empty-monitor svg {height:17px;width:17px;flex:none;stroke:currentCo
 .composer:focus-within {border-color:var(--accent)}
 #tableNote {display:flex;align-items:center;gap:10px;font-size:12px;color:var(--text-dim);padding:8px 14px;overflow-wrap:anywhere}
 #removeTable {background:none;color:var(--text);border:none;margin-left:auto;cursor:pointer}
-.chat-input-row #tableBtn {padding-inline:3px}
+.chat-input-row :is(#tableBtn,#mediaBtn) {padding-inline:3px}
+#mediaReview {width:min(94vw,720px);padding:15px;max-height:90dvh;overflow:auto}
+#mediaReview p {color:var(--text-dim);font-size:13px}
+#mediaReview #player {width:100%;max-height:44vh;border-radius:var(--radius-sm);background:var(--bg)}
+#mediaReview #wave {margin-top:14px;width:100%;background:var(--bg)}
+.media-actions {display:flex;flex-wrap:wrap;gap:8px}
+#mediaReview button {border-radius:var(--radius-sm);border:1px solid var(--border);color:var(--text);background:var(--bg-card);padding:8px;cursor:pointer}
+#mediaReview button:hover {border-color:var(--accent)}
 .chat-input-row {padding:12px;align-items:center;border-top:1px solid var(--border-soft)}
 .chat-input-row input {min-width:0;background:transparent;border:0;padding:6px 0;font-size:16px;color:var(--text)}
 .chat-input-row .attach-btn,.chat-input-row .attach-btn:hover {background:transparent;color:var(--text-dim);padding:8px}

@@ -36,6 +36,7 @@ document.addEventListener("DOMContentLoaded", () => {
   wireChatPrefs();
   Workspace.init();
   Tables.wire();
+  wireMediaReview();
   updateModeBadge();
 });
 

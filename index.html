@@ -142,6 +142,8 @@
         <button type="button" id="attachBtn" data-icon="clip" class="attach-btn" title="Attach images to investigate" aria-label="Attach images"></button>
         <input id="attachInput" type="file" accept="image/*" multiple hidden />
         <button type="button" id="tableBtn" data-icon="grid" class="attach-btn" title="Attach public CSV, JSON or GeoJSON data" aria-label="Attach dataset"></button>
+        <button type="button" id="mediaBtn" data-icon="play" class="attach-btn" title="Review video or audio" aria-label="Review video or audio"></button>
+        <input id="mediaInput" type="file" accept="video/*,audio/*" hidden />
         <input id="tableInput" type="file" accept=".csv,.json,.geojson" hidden />
         <input id="chatInput" type="text" autocomplete="off"
                aria-label="Message" placeholder="Ask Aware or add evidence…" />
@@ -213,6 +215,20 @@
   <p id="storageInfo"></p>
   <div id="caseList"></div>
   <p id="caseNotice" role="status"></p>
+</dialog>
+<dialog id="mediaReview" aria-label="Media review">
+  <div class="monitor-head"><h2>Media review</h2><button id="mediaClose" data-icon="close" aria-label="Close media"></button></div>
+  <video id="player" controls playsinline preload="auto"></video>
+  <p id="mediaInfo" role="status"></p>
+  <div class="media-actions">
+    <button id="grabFrame">Attach this frame</button>
+    <button id="sampleVideo">Sample 4 frames</button>
+    <button id="measureAudio">Measure audio</button>
+  </div>
+  <canvas id="wave" width="960" height="120" hidden></canvas>
+  <p id="audioReport"></p>
+  <button id="addAudio" hidden>Add measurements to draft</button>
+  <p>The recording stays on this device. Only frames and text you choose go into your draft. Close this window to review them before sending.</p>
 </dialog>
 <div id="settingsModal" class="modal">
   <div class="modal-card">
@@ -331,6 +347,7 @@
 <script src="assets/js/live-lookup.js"></script>
 <script src="assets/js/agent.js"></script>
 <script src="assets/js/workspace.js"></script>
+<script src="assets/js/media.js"></script>
 <script src="assets/js/main.js"></script>
 </body>
 </html>

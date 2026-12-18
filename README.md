@@ -308,6 +308,16 @@ An example question to try is “Find NYC’s Bus Lanes – Local Streets table.
 Keep red curbside lanes on streets 40–45 feet wide. Show counts after each
 filter and count distinct segment IDs.”
 
+### Video and audio
+
+Use the play button beside the message box. Browser playback is local. Attach
+the paused frame or sample up to four evenly spaced frames, subject to the six
+image limit. Frame names record the requested playback time in seconds. Media
+seeking and codec support depend on the browser. Audio analysis measures peak
+amplitude, per-second RMS and a waveform at 16 kHz. It accepts recordings up
+to 20 minutes and 128 MiB and does not transcribe speech. Only frames and
+measurements added to the draft are sent when you submit the message.
+
 ### General investigations
 
 The Strategy view includes the agent's public updates and the purpose of each
