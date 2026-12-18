@@ -266,6 +266,7 @@ const Workspace = (() => {
     if(state.running)return;
     reset();
     clearAttachment();
+    els.chatInput.value="";
     els.chatMessages.querySelectorAll(".msg").forEach(n=>n.remove());
     $("intro").hidden=true;
     state.sentImages=[];

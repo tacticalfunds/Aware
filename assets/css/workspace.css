@@ -202,3 +202,8 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(4px)}
   #terrain {height:90px}
   .composer {margin:3px auto 8px}
 }
+@media(max-width:380px){
+  .chat-header .mode-badge {font-size:0}
+  .mode-badge::after {content:attr(data-short);font-size:11px}
+  .chat-input-row {gap:4px}
+}

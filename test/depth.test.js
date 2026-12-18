@@ -71,3 +71,15 @@ test("no extra tools execute if the final call ignores the report constraint",as
   assert.equal(t.executed.length,1);
   assert.equal(t.requests.length,2);
 });
+
+test("duplicate image bytes are sent once without changing original attachments or tool results",async()=>{
+  const {ctx}=exercise(()=>report);
+  const image={type:"image",source:{type:"base64",media_type:"image/png",data:"AA=="}};
+  const history=[{role:"user",content:[image]},
+    {role:"user",content:[{type:"tool_result",tool_use_id:"x",content:[image,{type:"text",text:"source"}]}]}];
+  const wire=await ctx.chatPayload(history);
+  assert.equal(wire[0].content[0].type,"image");
+  assert.match(wire[1].content[0].content[0].text,/image 1/);
+  assert.equal(wire[1].content[0].content[1].text,"source");
+  assert.equal(history[1].content[0].content[0].source.data,"AA==");
+});

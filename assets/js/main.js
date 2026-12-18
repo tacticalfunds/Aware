@@ -458,6 +458,9 @@ function wireChat() {
   reset.title = "Keep the visible transcript and start with fresh model context";
   reset.addEventListener("click", () => {
     if (state.running) return;
+    if ((state.attachedImages.length || els.chatInput.value.trim()) && !confirm("Clear the current draft and start a new case?")) return;
+    clearAttachment();
+    els.chatInput.value = "";
     state.agentHistory = [];
     state.sentImages = [];
     setInvestigationMetadata([]);
@@ -1788,6 +1791,7 @@ function updateModeBadge() {
     ? (Proxy.localChat ? "ChatGPT · Subscription" : "ChatGPT · Local server required")
     : state.engine === "ollama" ? "Ollama · Local" : aiEnabled() ? `AI mode · ${state.model}` : "Local mode";
   els.modeBadge.textContent = base;
+  els.modeBadge.dataset.short = base.split(" · ")[0];
   els.modeBadge.classList.toggle("ai-on", aiEnabled());
   els.modeBadge.title = (Proxy.available
     ? "Served by server.js — lookups run server-side, so CORS-blocked sources work"

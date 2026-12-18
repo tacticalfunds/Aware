@@ -279,6 +279,12 @@ were there; images the user attached are never touched.
 
 ### Photo investigations
 
+When the combined base64 image data for a ChatGPT request exceeds 20 MiB,
+Aware prepares reusable JPEG previews for large images, up to 1,600 pixels on
+the long edge. The full original stays available to local region inspection.
+Identical image data is sent once per request. The local server has a 32 MiB
+request limit, so exceptionally large histories may still require a new case.
+
 Attach a photo in either AI engine. **Investigate photos automatically** is on
 by default. The photo and its follow-ups use scene tools with no manual lookup
 prompts. Choose **New case** before changing subjects to reset model context

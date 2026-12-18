@@ -27,6 +27,61 @@ function conciseHistory(messages) {
   }) });
 }
 
+// Keep originals in memory for precise crops. Reuse previews across model calls.
+const wireImages = new WeakMap();
+async function chatPayload(messages) {
+  const compact = conciseHistory(messages);
+  const images = new Map();
+  const pending = [];
+  let total = 0;
+  function register(block) {
+    const source=block.source;
+    if (!source || source.type!=="base64" || typeof source.data!=="string") return;
+    const number=images.get(source.data);
+    if(number) {
+      block.type="text";
+      block.text="Same pixels as attached image "+number+" in this request.";
+      delete block.source;
+      return;
+    }
+    images.set(source.data,images.size+1);
+    pending.push(block);
+    total+=source.data.length;
+  }
+  const payload = compact.map(m=>!Array.isArray(m.content)?m:{...m,content:m.content.map(b=>{
+    if(b.type==="image"){
+      const copy={...b};register(copy);return copy;
+    }
+    if(b.type!=="tool_result"||!Array.isArray(b.content))return b;
+    return {...b,content:b.content.map(child=>{
+      if(child.type!=="image")return child;
+      const copy={...child};register(copy);return copy;
+    })};
+  })});
+  if (total > 20*1024*1024 && typeof Image!=="undefined") {
+    for(const block of pending){
+      const source=block.source;
+      if(source.data.length<1024*1024)continue;
+      if(!wireImages.has(source)){
+        const img=new Image();
+        img.src="data:"+source.media_type+";base64,"+source.data;
+        await img.decode();
+        const canvas=document.createElement("canvas");
+        const scale=Math.min(1,1600/Math.max(img.naturalWidth,img.naturalHeight));
+        canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));
+        canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+        const g=canvas.getContext("2d");
+        g.fillStyle="white";g.fillRect(0,0,canvas.width,canvas.height);
+        g.drawImage(img,0,0,canvas.width,canvas.height);
+        const data=canvas.toDataURL("image/jpeg",.85).split(",")[1];
+        wireImages.set(source,data.length<source.data.length?{...source,media_type:"image/jpeg",data}:source);
+      }
+      block.source=wireImages.get(source);
+    }
+  }
+  return payload;
+}
+
 async function callChatGPT(messages, instructions, tools, remaining) {
   const final = remaining === 1;
   const policy = final
@@ -37,7 +92,7 @@ async function callChatGPT(messages, instructions, tools, remaining) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ instructions: instructions + "\n\n" + budget,
-      tools: final ? [] : tools, messages: conciseHistory(messages) })
+      tools: final ? [] : tools, messages: await chatPayload(messages) })
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "Start Aware locally with npm run local.");
