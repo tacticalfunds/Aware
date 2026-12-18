@@ -19,6 +19,8 @@ const crypto = require("crypto");
 const { URL } = require("url");
 
 const PORT = process.env.PORT || 3000;
+// A hosted deployment must never offer a visitor the owner's subscription.
+const localChat = process.argv.includes("--local") || (!process.env.PORT && process.env.NODE_ENV !== "production");
 const ROOT = __dirname;
 
 /*
@@ -1114,11 +1116,16 @@ function serveStatic(req, res, pathname) {
 
 async function handleRequest(req, res) {
   const { pathname } = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  if (pathname === "/api/chatgpt") {
+    if (!localChat) return res.writeHead(404).end();
+    return require("./chatgpt").handle(req, res);
+  }
 
   if (pathname === "/api/sources") {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({
       proxy: true,
+      localChat,
       sources: availableSources(),
       build: BUILD_ID,
       basemaps: Object.keys(BASEMAPS),
@@ -1263,7 +1270,8 @@ const OPTIONAL_KEYS = [
   ["GITHUB_TOKEN", "GitHub code search"]
 ];
 
-server.listen(PORT, () => {
+server.listen(PORT, localChat ? "127.0.0.1" : undefined, () => {
+  if (localChat) console.log(`Local ChatGPT mode at http://127.0.0.1:${PORT}`);
   const configured = Object.entries(availableSources()).filter(([, v]) => v).length;
   console.log(`Aware listening on :${PORT} — build ${BUILD_ID} — ${configured}/${Object.keys(SOURCES).length} proxy sources available`);
 

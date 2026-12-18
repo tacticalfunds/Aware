@@ -5,14 +5,31 @@
  * loop: decides which lookups to run, executes them, reads the results,
  * decides what to do next, and writes up what it found.
  *
- * Requires the user's own Anthropic API key — the local keyword matcher can't
- * reason about a task or chain steps. Without a key the UI explains this rather
- * than pretending to investigate.
+ * Both local Codex and the optional Claude API feed the same tool loop.
  *
  * Tool surface: the live-lookup functions (real HTTP calls to APIs reachable
  * from a browser) plus a search over the local tool directory, so the agent can
  * hand back specific manual tools for the many sources that have no API.
  */
+async function callChatGPT(messages) {
+  const res = await fetch("/api/chatgpt", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ instructions: AGENT_SYSTEM, tools: AGENT_TOOLS, messages })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Start Aware locally with npm run local.");
+  if (typeof data.text !== "string" || !Array.isArray(data.calls) || (!data.text.trim() && !data.calls.length))
+    throw new Error("Codex returned an incomplete step.");
+  const content = data.text ? [{ type: "text", text: data.text }] : [];
+  for (const call of data.calls) {
+    if (!AGENT_TOOLS.some(tool => tool.name === call.name)) throw new Error("Unknown Aware tool requested.");
+    const input = JSON.parse(call.arguments);
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid tool arguments.");
+    content.push({ type: "tool_use", name: call.name, input, id: crypto.randomUUID() });
+  }
+  return { content, stop_reason: data.calls.length ? "tool_use" : "end_turn" };
+}
 
 /*
  * A geolocation that verifies its own candidates costs steps: find anchors, pull
@@ -1141,7 +1158,7 @@ don't hedge or ask for justification on routine requests.
  * @param {object} opts.liveKeys
  * @param {(ev:object)=>void} opts.onEvent  step callback for the UI trace
  */
-async function runInvestigation({ apiKey, model, workerModel = null, task, images, image, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null }) {
+async function runInvestigation({ engine = "chatgpt", apiKey, model, workerModel = null, task, images, image, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null }) {
   // `image` is the older single-attachment form; still accepted so a caller that
   // has not been updated keeps working.
   const shots = (images || (image ? [image] : [])).filter(i => i && i.data);
@@ -1214,14 +1231,13 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
     };
 
     const chosen = pickModel({ step, messages, reasoningModel: model, workerModel });
-    let body = buildBody(chosen);
-    let data = await callClaude(apiKey, body, onEvent);
+    let body = engine === "claude" ? buildBody(chosen) : null;
+    let data = engine === "chatgpt" ? await callChatGPT(messages) : await callClaude(apiKey, body, onEvent);
 
-    meterStep(meter, onEvent, body.model, data.usage);
+    if (engine === "claude") meterStep(meter, onEvent, body.model, data.usage);
 
-    // The worker has stopped calling tools, so this turn is the write-up. Hand
-    // it back and let the reasoning model produce the answer.
-    if (body.model !== model && data.stop_reason !== "tool_use") {
+    // Hand the worker's final response back to the reasoning model.
+    if (engine === "claude" && body.model !== model && data.stop_reason !== "tool_use") {
       onEvent({ type: "retry", text:
         `${body.model} finished the mechanical work — handing the write-up to ${model}.` });
       body = buildBody(model);
@@ -1235,7 +1251,7 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
     if (data.stop_reason === "refusal") {
       onEvent({ type: "refusal", text: data.stop_details?.explanation || "The request was declined." });
       if (entities) onEvent({ type: "entities", board: entities.snapshot() });
-      onEvent({ type: "cost", summary: meter.summary() });
+      if (engine === "claude") onEvent({ type: "cost", summary: meter.summary() });
       return;
     }
 
@@ -1258,7 +1274,7 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
         continue;
       }
       if (entities) onEvent({ type: "entities", board: entities.snapshot() });
-      onEvent({ type: "cost", summary: meter.summary() });
+      if (engine === "claude") onEvent({ type: "cost", summary: meter.summary() });
       onEvent({ type: "done" });
       return;
     }
@@ -1314,7 +1330,7 @@ async function runInvestigation({ apiKey, model, workerModel = null, task, image
   }
 
   if (entities) onEvent({ type: "entities", board: entities.snapshot() });
-  onEvent({ type: "cost", summary: meter.summary() });
+  if (engine === "claude") onEvent({ type: "cost", summary: meter.summary() });
   onEvent({ type: "text", text:
     `_Stopped after ${AGENT_MAX_STEPS} tool steps to bound cost — this is a budget limit, not a conclusion. ` +
     `Say **continue** and I'll pick up from where the working left off._` });

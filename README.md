@@ -124,13 +124,25 @@ draws its geometry on a plain grid instead of aerial imagery.
 
 ## How the chatbot works
 
-Two modes, switchable from the "AI settings" button in the header:
+Choose an engine in **AI settings**. A saved engine selection takes precedence
+over the default. Saving an Anthropic key alone does not enable Claude.
 
-- **Local mode (default)** — no account or key needed. A keyword matcher scores
+- **ChatGPT subscription (default)** — install a recent Codex CLI (tested with
+  0.177.3), use `codex login` with ChatGPT, then run `npm run local` and open
+  http://127.0.0.1:3000. On Windows you can also run `Start-Aware.cmd` with
+  Node and the Codex desktop app installed. Each model step starts an ephemeral
+  Codex session with the instructions, tool definitions, conversation and images.
+  This uses your ChatGPT allowance. The browser runs Aware tools. Temporary images
+  and output files are removed after each step. Switching engines clears the
+  conversation sent to the model. Failures never trigger a paid Claude request.
+  Keep this service local. Do not forward its port. Hosted deployments using
+  `PORT` or production mode disable the subscription endpoint. Static and hosted
+  pages can still use Claude or local lookups.
+- **Local mode** — no account or key needed. A keyword matcher scores
   every tool against your message, and a small library of hand-written
   investigation workflows (e.g. "investigating a person", "verifying an image",
   "tracing a crypto wallet") chains several categories together with guidance text.
-- **AI mode (optional)** — paste your own [Anthropic API key](https://console.anthropic.com/)
+- **Claude (optional)** — paste your own [Anthropic API key](https://console.anthropic.com/)
   and pick a model. The browser calls the Claude API directly
   (`api.anthropic.com/v1/messages` with `anthropic-dangerous-direct-browser-access`),
   grounding answers on the closest-matching tools from the same directory. The key
@@ -233,11 +245,11 @@ reads the results, follows the leads, and writes up what it found. Attach an ima
 (button or paste) and it analyses that too. Every step is shown live in the chat —
 reasoning, each tool call and its result — so nothing is a black box.
 
-**With an API key set, the agent handles every turn** — there is deliberately no
+**With an AI engine connected, the agent handles every turn** — there is deliberately no
 second, tool-less chat mode to fall into. Follow-ups continue the same investigation
 with the same findings and the same tools, so "it's my own number", "now check the
-domain too" or "you do it" all act rather than restating links. Without a key it says
-so plainly and falls back to direct lookups plus tool recommendations.
+domain too" or "you do it" all act rather than restating links. Local mode
+offers direct lookups and tool recommendations.
 
 Every investigation is structured in four phases the agent is instructed to follow —
 **Plan**, **Tools** (naming which it runs itself vs. which need you), **Findings**

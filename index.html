@@ -92,7 +92,7 @@
             <button type="button" id="fontUp" class="font-btn" aria-label="Larger text" title="Larger text">A+</button>
           </div>
           <button type="button" id="widenChat" class="font-btn wide-btn" aria-label="Toggle wide chat" title="Toggle wide chat">⇔</button>
-          <span id="modeBadge" class="mode-badge">Local mode</span>
+          <span id="modeBadge" class="mode-badge">ChatGPT · Subscription</span>
         </div>
       </div>
 
@@ -150,11 +150,17 @@
       <h3>AI settings</h3>
       <button id="closeSettings" class="icon-btn" aria-label="Close">✕</button>
     </div>
-    <p class="modal-desc">
-      Without a key, the concierge uses fast local keyword matching over the tool directory — no account needed.
-      Add your own <a href="https://console.anthropic.com/" target="_blank" rel="noopener noreferrer">Anthropic API key</a>
-      to switch on free-form AI answers powered by Claude.
+    <label class="field-label" for="engineSelect">Investigation engine</label>
+    <select id="engineSelect">
+      <option value="chatgpt">ChatGPT · Subscription (default)</option>
+      <option value="claude">Claude · Anthropic API</option>
+      <option value="local">Local · Directory and lookups</option>
+    </select>
+    <p class="modal-note" id="chatgptNote">
+      Uses your local Codex sign-in and ChatGPT plan allowance. Messages, images and tool results go to ChatGPT.
+      Run <code>codex login</code> and <code>npm run local</code> on your computer.
     </p>
+    <div id="claudeFields" hidden>
     <label class="field-label" for="apiKeyInput">Anthropic API key</label>
     <input id="apiKeyInput" type="password" placeholder="sk-ant-..." autocomplete="off" />
     <label class="field-label" for="modelSelect">Model</label>
@@ -186,6 +192,7 @@
       Your key is stored only in this browser's local storage and sent directly to Anthropic's API —
       never to any server of ours. Clear it any time.
     </p>
+    </div>
 
     <details class="live-keys-section">
       <summary>Live lookup API keys (optional)</summary>

@@ -3,6 +3,7 @@
 const state = {
   activeCategory: "all",
   searchTerm: "",
+  engine: localStorage.getItem("aware_engine") || "chatgpt",
   apiKey: localStorage.getItem("aware_api_key") || "",
   model: localStorage.getItem("aware_model") || "claude-sonnet-5",
   routing: localStorage.getItem("aware_routing") === "on" ? "on" : "off",
@@ -24,7 +25,7 @@ document.addEventListener("DOMContentLoaded", () => {
   cacheEls();
   // Probe for the server-side proxy; when present it removes the CORS ceiling and
   // may supply API keys, so the agent gets a much larger set of runnable tools.
-  Proxy.detect().then(ok => { if (ok) updateModeBadge(); });
+  state.ready = Proxy.detect().then(updateModeBadge);
   renderStats();
   renderCategoryPills();
   renderToolsGrid();
@@ -628,7 +629,13 @@ async function handleUserQuery(text) {
   // messages there used to drop follow-ups into a chat path that had no tools at
   // all, so "it's my own number" or "you do it" got a toolless answer that claimed
   // it couldn't run anything — while the tools sat right there unused.
-  if (state.apiKey) {
+  await state.ready;
+  if (state.engine === "chatgpt" && !Proxy.localChat) {
+    pushBotMessage("ChatGPT needs the local Aware server. Run **npm run local** and open **http://127.0.0.1:3000**. " +
+      "You can also select Claude or local lookups in **AI settings**. No message was sent to an AI provider.", []);
+    if (images.length) return;
+  }
+  if (aiEnabled()) {
     // Keep a copy: the composer is cleared on send, but annotate_image draws over
     // these later in the run.
     if (images.length) state.sentImages = images;
@@ -640,14 +647,8 @@ async function handleUserQuery(text) {
   if (images.length || looksLikeInvestigation(text)) {
     clearAttachment();
     pushBotMessage(
-      "Running an investigation on my own needs an **Anthropic API key** — I have to reason about the " +
-      "task, choose tools, read results and decide what to check next, which local keyword matching " +
-      "can't do." +
-      (images.length
-        ? ` Reading ${images.length > 1 ? `these ${images.length} images` : "an image"} needs one too.`
-        : "") +
-      " Add your key under **AI settings** and I'll take the whole task. Meanwhile, here's what I can " +
-      "still do without one:",
+      "For AI investigations, choose ChatGPT on your computer or Claude with an API key in **AI settings**. " +
+      "Here are the available directory and lookup results:",
       []
     );
     // Fall through — direct lookups and tool matching still work and are worth having.
@@ -717,11 +718,12 @@ async function runAgentTask(text, images) {
   const trace = createTraceBubble();
   try {
     await runInvestigation({
-      apiKey: state.apiKey,
-      model: state.model,
+      engine: state.engine,
+      apiKey: state.engine === "claude" ? state.apiKey : "",
+      model: state.engine === "claude" ? state.model : "chatgpt",
       // Routing to a worker only makes sense when the chosen model is bigger
       // than the worker; picking Haiku and then "routing" to Haiku is a no-op.
-      workerModel: state.routing === "on" && state.model !== WORKER_MODEL ? WORKER_MODEL : null,
+      workerModel: state.engine === "claude" && state.routing === "on" && state.model !== WORKER_MODEL ? WORKER_MODEL : null,
       task: buildAgentTask(text, images),
       images: images.map(i => ({ media_type: i.media_type, data: i.data, name: i.name })),
       liveKeys: state.liveKeys,
@@ -732,6 +734,8 @@ async function runAgentTask(text, images) {
     });
   } catch (err) {
     trace.push({ type: "error", text: err.message || String(err) });
+    trace.finish(false);
+    return;
   }
   trace.finish();
 }
@@ -923,8 +927,8 @@ function createTraceBubble() {
         ta.focus();
       });
     },
-    finish() {
-      status.textContent = "🔎 Investigation complete";
+    finish(ok = true) {
+      status.textContent = ok ? "🔎 Investigation complete" : "Investigation interrupted";
       scrollChatToBottom();
     }
   };
@@ -1608,8 +1612,20 @@ function escapeHtml(str) {
 
 /* ---------------- Settings / AI mode ---------------- */
 
+function aiEnabled() {
+  return state.engine === "chatgpt" ? Proxy.localChat : state.engine === "claude" && !!state.apiKey;
+}
+
 function wireSettings() {
+  const engine = document.getElementById("engineSelect");
+  function showEngine() {
+    document.getElementById("chatgptNote").hidden = engine.value !== "chatgpt";
+    document.getElementById("claudeFields").hidden = engine.value !== "claude";
+  }
+  engine.addEventListener("change", showEngine);
   els.settingsBtn.addEventListener("click", () => {
+    engine.value = state.engine;
+    showEngine();
     els.apiKeyInput.value = state.apiKey;
     els.modelSelect.value = state.model;
     els.routingSelect.value = state.routing;
@@ -1623,6 +1639,9 @@ function wireSettings() {
     if (e.target === els.settingsModal) els.settingsModal.classList.remove("open");
   });
   els.saveSettings.addEventListener("click", () => {
+    if (engine.value !== state.engine) state.agentHistory = [];
+    state.engine = engine.value;
+    localStorage.setItem("aware_engine", state.engine);
     state.apiKey = els.apiKeyInput.value.trim();
     state.model = els.modelSelect.value;
     state.routing = els.routingSelect.value === "on" ? "on" : "off";
@@ -1642,9 +1661,9 @@ function wireSettings() {
     updateModeBadge();
     const addedLive = Object.keys(liveKeys).length;
     pushBotMessage(
-      (state.apiKey
-        ? `AI mode enabled with **${state.model}**. I'll now answer with free-form reasoning grounded in the tool directory.`
-        : "AI mode disabled. Back to local keyword matching.") +
+      (state.engine === "chatgpt"
+        ? (Proxy.localChat ? "Using **ChatGPT** through local Codex." : "ChatGPT selected. Start Aware with **npm run local** on your computer.")
+        : aiEnabled() ? `Using Claude with **${state.model}**.` : "Using local directory and lookups.") +
         (addedLive > 0 ? ` ${addedLive} live-lookup key(s) saved.` : ""),
       []
     );
@@ -1700,9 +1719,11 @@ function wireChatPrefs() {
 }
 
 function updateModeBadge() {
-  const base = state.apiKey ? `AI mode · ${state.model}` : "Local mode";
+  const base = state.engine === "chatgpt"
+    ? (Proxy.localChat ? "ChatGPT · Subscription" : "ChatGPT · Local server required")
+    : aiEnabled() ? `AI mode · ${state.model}` : "Local mode";
   els.modeBadge.textContent = Proxy.available ? `${base} · proxy` : base;
-  els.modeBadge.classList.toggle("ai-on", !!state.apiKey);
+  els.modeBadge.classList.toggle("ai-on", aiEnabled());
   els.modeBadge.title = (Proxy.available
     ? "Served by server.js — lookups run server-side, so CORS-blocked sources work"
     : "Static hosting — only CORS-friendly sources can be queried from the browser")
