@@ -12,7 +12,10 @@
 <link rel="stylesheet" href="assets/css/compact.css" media="(max-width: 900px)" id="compactCss" />
 <link rel="stylesheet" href="assets/css/narrow.css" media="(max-width: 560px)" id="narrowCss" />
 <link rel="stylesheet" href="assets/css/workspace.css" />
-<script>document.documentElement.dataset.theme = localStorage.getItem("aware_theme") || "watchtower";</script>
+<script>
+try { document.documentElement.dataset.theme = localStorage.getItem("aware_theme") || "watchtower"; }
+catch { document.documentElement.dataset.theme = "watchtower"; }
+</script>
 <script>
 /*
  * Runs before first paint, deliberately: some in-app browsers, and Safari's
@@ -132,6 +135,7 @@
       </div>
 
       <div class="composer">
+      <div id="prefsWarning" role="status" hidden>Browser storage is restricted. Some settings may not persist.</div>
       <div id="tableNote" hidden><span id="tableLabel"></span><button id="removeTable" type="button" aria-label="Remove table" data-icon="close"></button></div>
       <div id="depthBar">
         <label for="depth" title="Maximum ChatGPT calls per message">Depth</label>

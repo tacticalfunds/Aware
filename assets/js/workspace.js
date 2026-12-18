@@ -50,7 +50,7 @@ const Workspace = (() => {
     $("terrain").innerHTML = '<defs><radialGradient id="fade"><stop offset="35%" stop-color="white"/><stop offset="100%" stop-color="white" stop-opacity="0"/></radialGradient><mask id="mask"><rect width="540" height="182" fill="url(#fade)"/></mask></defs><g mask="url(#mask)" stroke="currentColor" fill="none" stroke-width=".95">'+lines+'</g><g stroke="currentColor" fill="none"><circle cx="250" cy="17" r="8"/><path d="M250 6v22m-11-11h22M85 55h9m-4-5v10m363 26h9m-4-5v10"/></g><circle cx="250" cy="17" r="2.5" fill="currentColor"/>';
   }
 
-  let journal = [], gallery = [], tab = "log", paused = false, replaying = false;
+  let journal = [], gallery = [], tab = "log", paused = false, replaying = false, detached = false;
   let calls = 0, tools = 0, current = 0, scale = 1;
   const clock = t => new Date(t).toLocaleTimeString([], {hour12:false});
   const labels = {user:"Question",bot:"Response",start:"Investigation started",finish:"Complete",review:"Second opinion",
@@ -71,6 +71,10 @@ const Workspace = (() => {
   }
   function record(ev) {
     if (replaying || !labels[ev.type]) return;
+    if (detached) {
+      if (ev.type!=="user") return;
+      reset(false);
+    }
     const row = { ...ev, time:Date.now() };
     if (row.type === "tool_result") delete row.images;
     if (ev.type === "user" || ev.type === "bot") $("intro").hidden = true;
@@ -210,10 +214,11 @@ const Workspace = (() => {
       const open=indexedDB.open("aware-workspace",1);
       open.onupgradeneeded=()=>open.result.createObjectStore("cases");
       open.onerror=()=>reject(open.error);
+      open.onblocked=()=>reject(Error("Close other Aware tabs and reopen Cases."));
       open.onsuccess=()=>{
         const db=open.result;
-        const tx=db.transaction("cases","readwrite");
         try{
+          const tx=db.transaction("cases","readwrite");
           const request=action(tx.objectStore("cases"));
           tx.oncomplete=()=>resolve(request.result);
           tx.onabort=()=>reject(tx.error);
@@ -222,7 +227,11 @@ const Workspace = (() => {
       };
     });
   }
-  function notice(error){ $("caseNotice").textContent=error.message || String(error); }
+  function notice(error){
+    const hint={QuotaExceededError:"Insufficient browser space. Export your report or free space before retrying.",
+      SecurityError:"Case storage is blocked by the browser. You can still export this report."};
+    $("caseNotice").textContent=hint[error?.name] || error?.message || String(error);
+  }
   function bytes(n){
     return n<1048576?Math.ceil(n/1024)+" KiB":(n/1048576).toFixed(1)+" MiB";
   }
@@ -253,8 +262,14 @@ const Workspace = (() => {
     })));
     return JSON.parse(json,(k,v)=>k==="data"&&Number.isInteger(v?.awarePhoto)?images[v.awarePhoto]:v);
   }
-  function reset(){
-    Tables.clear();
+  function detachCase(){
+    detached=journal.some(row=>row.type==="user");
+    state.sentImages=[];
+    setInvestigationMetadata([]);
+  }
+  function reset(clearTable=true){
+    if(clearTable)Tables.clear();
+    detached=false;
     journal=[];gallery=[];calls=tools=0;
     $("caseName").value="";$("filterLog").value="";
     $("totals").textContent="0 calls · 0 tools";
@@ -285,11 +300,13 @@ const Workspace = (() => {
         } else if(row.type==="bot")pushBotMessage(row.text);
         else if(row.type==="start")trace=createTraceBubble();
         else if(row.type==="finish")trace?.finish(row.ok);
-        else if(row.type==="visual")trace?.showVisual(row.spec);
+        else if(row.type==="visual")trace?.showVisual(row.spec, true);
         else trace?.push(row);
       }
-      setInvestigationMetadata(state.sentImages);
-      if(snapshot.engine!==state.engine)pushBotMessage("Opened for viewing. Select the original engine and reopen the case to resume its model context.");
+      if(snapshot.engine!==state.engine){
+        detachCase();
+        pushBotMessage("Opened for viewing. Select **"+snapshot.engine+"** and reopen the case to resume it. Sending a message here starts a new case.");
+      } else setInvestigationMetadata(state.sentImages);
     } finally { replaying=false; }
     refresh();chat();$("cases").close();
   }
@@ -321,8 +338,8 @@ const Workspace = (() => {
   }
   function wireCases(){
     $("casesView").onclick=()=>{
-      $("caseNotice").textContent=state.running?"Wait for the active investigation to finish before saving or resuming.":"";
-      $("saveCase").querySelector("button").disabled=state.running||!journal.length;
+      $("caseNotice").textContent=state.running?"Wait for the active investigation to finish before saving or resuming.":detached?"Viewing only. Reopen with the original engine to resume, or send a message to start a new case.":"";
+      $("saveCase").querySelector("button").disabled=state.running||detached||!journal.length;
       if(!$("caseName").value)$("caseName").value=journal.find(x=>x.type==="user")?.text.slice(0,60)||"";
       $("cases").showModal();listCases().catch(notice);
     };
@@ -330,7 +347,7 @@ const Workspace = (() => {
     $("saveCase").onsubmit=async e=>{
       e.preventDefault();
       const title=$("caseName").value.trim();
-      if(!title||state.running||!journal.length)return;
+      if(!title||state.running||detached||!journal.length)return;
       try{
         const history=state.agentHistory.map(m=>!Array.isArray(m.content)?m:{
           ...m,content:m.content.filter(b=>!["thinking","redacted_thinking"].includes(b.type))
@@ -354,22 +371,26 @@ const Workspace = (() => {
     if(!visible && body().classList.contains("monitor-large"))$("enlarge").click();
     $("monitorBtn").setAttribute("aria-expanded",String(visible));
   }
+  let preferredDock="right";
   function layout(pos){
-    const bottom=pos==="bottom";
+    preferredDock=pos;
+    const short=innerHeight<600;
+    const bottom=pos==="bottom"&&!short;
+    $("dock").hidden=short;
     body().classList.toggle("below",bottom);
     icon($("dock"),bottom?"split":"bottom");
     $("resizeMonitor").setAttribute("aria-orientation",bottom?"horizontal":"vertical");
-    localStorage.setItem("aware_dock",pos);
+    awarePrefs.setItem("aware_dock",pos);
   }
   function size(n,bottom){
     const amount=bottom?Math.max(210,Math.min(innerHeight*.62,n)):Math.max(335,Math.min(innerWidth*.56,n));
     const name=bottom?"monitorHeight":"monitorWidth";
     body().style.setProperty("--"+name,amount+"px");
-    localStorage.setItem("aware_"+name,String(amount));
+    awarePrefs.setItem("aware_"+name,String(amount));
   }
   function wireResize(){
     for(const bottom of [false,true]){
-      const saved=Number(localStorage.getItem(bottom?"aware_monitorHeight":"aware_monitorWidth"));
+      const saved=Number(awarePrefs.getItem(bottom?"aware_monitorHeight":"aware_monitorWidth"));
       if(saved>0)size(saved,bottom);
     }
     const bar=$("resizeMonitor");
@@ -443,7 +464,7 @@ const Workspace = (() => {
     $("themeSelect").value=document.documentElement.dataset.theme;
     $("themeSelect").onchange=e=>{
       document.documentElement.dataset.theme=e.target.value;
-      localStorage.setItem("aware_theme",e.target.value);
+      awarePrefs.setItem("aware_theme",e.target.value);
       document.querySelector('meta[name="theme-color"]').content=getComputedStyle(document.body).backgroundColor;
     };
     $("startPhoto").onclick=()=>$("attachBtn").click();
@@ -455,7 +476,7 @@ const Workspace = (() => {
       $("depthValue").textContent=label+" · "+n+" calls";
       $("depth").setAttribute("aria-valuetext",label+", maximum "+n+" model calls per message");
       $("depth").style.setProperty("--level",(n-2)/24*100+"%");
-      localStorage.setItem("aware_depth",String(n));
+      awarePrefs.setItem("aware_depth",String(n));
     };
     $("depth").oninput();
     $("monitorBtn").onclick=()=>monitor(body().classList.contains("monitor-off"));
@@ -468,7 +489,8 @@ const Workspace = (() => {
     $("dock").onclick=()=>layout(body().classList.contains("below")?"right":"bottom");
     $("widenChat").onclick=()=>focusChat(!body().classList.contains("focus-chat"));
     document.addEventListener("fullscreenchange",()=>{if(!document.fullscreenElement)focusChat(false)});
-    layout(localStorage.getItem("aware_dock")||"right");wireResize();monitor(!small());
+    layout(awarePrefs.getItem("aware_dock")||"right");wireResize();monitor(!small());
+    matchMedia("(max-height: 599px)").addEventListener("change",()=>layout(preferredDock));
     matchMedia("(max-width: 850px)").addEventListener("change",()=>monitor(!small()));
     all("[data-panel]").forEach(button=>button.onclick=()=>{
       tab=button.dataset.panel;
@@ -510,5 +532,5 @@ const Workspace = (() => {
     const last=journal.slice().reverse().find(e=>e.type==="text"||e.type==="bot");
     return last?.text || "";
   }
-  return {init,record,diagram,chat,reset,busy,report};
+  return {init,record,diagram,chat,reset,busy,report,detachCase};
 })();

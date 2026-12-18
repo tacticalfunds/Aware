@@ -127,7 +127,8 @@ body.monitor-off #monitor,body.directory #monitor {display:none}
 .entry-text {white-space:pre-wrap;color:var(--text-dim);margin-top:7px;max-height:44vh;overflow:auto;scrollbar-width:thin}
 #resizeMonitor {position:absolute;width:10px;top:0;bottom:0;left:-5px;cursor:col-resize;touch-action:none;z-index:6}
 #resizeMonitor:hover,#resizeMonitor:focus {background:var(--accent-soft)}
-.below:not(.monitor-off,.monitor-large,.directory) .layout {grid-template-rows:minmax(0,1fr) min(var(--monitorHeight,36vh),62vh)}
+.below:not(.monitor-off,.monitor-large,.directory) .layout {grid-template-rows:minmax(0,1fr) clamp(220px,var(--monitorHeight,36vh),min(62vh,100dvh - var(--top) - 300px))}
+#prefsWarning {padding:6px 14px;font-size:12px;color:var(--accent)}
 .below #monitor {border-left:none;border-top:1px solid var(--border)}
 .below #resizeMonitor {width:auto;top:-5px;height:10px;right:0;cursor:row-resize}
 .below .empty-monitor {transform:none;top:0;max-width:100%}

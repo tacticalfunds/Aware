@@ -1,24 +1,49 @@
 /** UI wiring: directory grid, search/filter, chat panel, settings modal. */
 
+// Denied browser storage must not disable chat or trap the settings dialog.
+const awarePrefs = {
+  warn() {
+    const warning = document.getElementById?.("prefsWarning");
+    if (warning) warning.hidden = false;
+  },
+  getItem(key) {
+    try { return localStorage.getItem(key); } catch { this.warn(); return null; }
+  },
+  setItem(key,value) {
+    try { localStorage.setItem(key,value); } catch { this.warn(); }
+  },
+  removeItem(key) {
+    try { localStorage.removeItem(key); } catch { this.warn(); }
+  },
+  keys() {
+    try {
+      const keys = JSON.parse(this.getItem("aware_live_keys") || "{}");
+      if (keys && typeof keys === "object" && !Array.isArray(keys)) return keys;
+    } catch { /* Recover a damaged preference without losing other settings. */ }
+    this.warn();
+    return {};
+  }
+};
+
 const state = {
   activeCategory: "all",
   searchTerm: "",
-  engine: localStorage.getItem("aware_engine") || "chatgpt",
-  ollama: localStorage.getItem("aware_ollama") || "",
-  autoScene: localStorage.getItem("aware_auto_scene") !== "off",
-  apiKey: localStorage.getItem("aware_api_key") || "",
-  model: localStorage.getItem("aware_model") || "claude-sonnet-5",
-  routing: localStorage.getItem("aware_routing") === "on" ? "on" : "off",
+  engine: awarePrefs.getItem("aware_engine") || "chatgpt",
+  ollama: awarePrefs.getItem("aware_ollama") || "",
+  autoScene: awarePrefs.getItem("aware_auto_scene") !== "off",
+  apiKey: awarePrefs.getItem("aware_api_key") || "",
+  model: awarePrefs.getItem("aware_model") || "claude-sonnet-5",
+  routing: awarePrefs.getItem("aware_routing") === "on" ? "on" : "off",
   // Claude-format conversation the agent appends to, so follow-up turns continue the
   // same investigation with the same findings and tool surface.
   agentHistory: [],
-  liveKeys: JSON.parse(localStorage.getItem("aware_live_keys") || "{}"),
+  liveKeys: awarePrefs.keys(),
   // Each: { media_type, data, name, url, metadata } — data is bare base64, url is
   // the data: URL kept for rendering annotations back over the right photo.
   attachedImages: [],
   sentImages: [],   // the set handed to the agent on the last turn
-  fontStep: Math.min(5, Math.max(0, parseInt(localStorage.getItem("aware_font_step") ?? "1", 10) || 0)),
-  depth: depthLimit(Number(localStorage.getItem("aware_depth")))
+  fontStep: Math.min(5, Math.max(0, parseInt(awarePrefs.getItem("aware_font_step") ?? "1", 10) || 0)),
+  depth: depthLimit(Number(awarePrefs.getItem("aware_depth")))
 };
 
 const els = {};
@@ -864,7 +889,7 @@ function createTraceBubble() {
       }
     },
     /** Renders an agent-produced visual into the trace. Returns false if it can't. */
-    showVisual(spec) {
+    showVisual(spec, replay = false) {
       let node = null;
       if (spec.type === "clues") {
         node = clueTables.get(spec.image) || document.createElement("section");
@@ -900,7 +925,7 @@ function createTraceBubble() {
         node.append(summary, img);
       }
       if (spec.type === "annotations") node = renderAnnotations(spec.regions, spec.image || 1);
-      else if (spec.type === "triangulation") node = renderTriangulation(spec);
+      else if (spec.type === "triangulation") node = renderTriangulation(spec, replay);
       if (!node) return false;
       if (!node.isConnected) steps.appendChild(node);
       Workspace.record({type:"visual", spec});
@@ -1120,7 +1145,7 @@ const PLAN_INK = {
  * abstract grid underneath is the fallback, which is what a static deployment
  * with no /api/tile gets.
  */
-function renderTriangulation({ anchors, camera, caption, basemap }) {
+function renderTriangulation({ anchors, camera, caption, basemap }, replay = false) {
   const layer = basemap === "street" ? "street" : "satellite";
   const cam = camera && typeof camera.lat === "number" ? { ...camera, name: "Camera station" } : null;
 
@@ -1174,7 +1199,7 @@ function renderTriangulation({ anchors, camera, caption, basemap }) {
   };
 
   /* --- imagery mosaic --- */
-  const tilesAvailable = typeof Proxy?.hasBasemap === "function" && Proxy.hasBasemap(layer);
+  const tilesAvailable = !replay && typeof Proxy?.hasBasemap === "function" && Proxy.hasBasemap(layer);
   let tiles = "";
   if (tilesAvailable) {
     const tx0 = Math.floor(x0 / TILE_PX), tx1 = Math.floor((x0 + halfW * 2) / TILE_PX);
@@ -1406,7 +1431,7 @@ function renderTriangulation({ anchors, camera, caption, basemap }) {
         typeof cam.bearing === "number" ? ` · looking ${fmtDeg(cam.bearing)}` : ""}</div>`
       : `<div class="plan-coords plan-coords-warn">No camera station supplied — the plan shows located features only.</div>`}`;
 
-  hydratePlan(el, { bounds, z, k, x0, y0, mPerPx, tilesAvailable });
+  hydratePlan(el, { bounds, z, k, x0, y0, mPerPx, tilesAvailable, replay });
   return el;
 }
 
@@ -1414,11 +1439,16 @@ function renderTriangulation({ anchors, camera, caption, basemap }) {
  * Everything that can't be drawn synchronously: notice when the imagery fails
  * to load, and trace the OSM footprints over it once Overpass answers.
  */
-function hydratePlan(el, { bounds, z, k, x0, y0, mPerPx, tilesAvailable }) {
+function hydratePlan(el, { bounds, z, k, x0, y0, mPerPx, tilesAvailable, replay }) {
   const svg = el.querySelector(".plan-svg");
 
   el.querySelector(".plan-zoom").addEventListener("click", () =>
     el.classList.contains("plan-big") ? closePlanLightbox(el) : openPlanLightbox(el));
+
+  if (replay) {
+    notePlan(el, "Saved geometry. Map tiles and street overlays stay offline when reopening a case.");
+    return;
+  }
 
   if (tilesAvailable) {
     const imgs = [...el.querySelectorAll(".plan-tile")];
@@ -1706,22 +1736,24 @@ function wireSettings() {
       return;
     }
     state.ollama = ollama;
-    localStorage.setItem("aware_ollama", ollama);
+    awarePrefs.setItem("aware_ollama", ollama);
     if (engine.value !== state.engine) {
       Tables.clear();
       state.agentHistory = [];
       state.sentImages = [];
+      setInvestigationMetadata([]);
+      Workspace.detachCase();
     }
     state.autoScene = document.getElementById("autoScene").checked;
-    localStorage.setItem("aware_auto_scene", state.autoScene ? "on" : "off");
+    awarePrefs.setItem("aware_auto_scene", state.autoScene ? "on" : "off");
     state.engine = engine.value;
-    localStorage.setItem("aware_engine", state.engine);
+    awarePrefs.setItem("aware_engine", state.engine);
     state.apiKey = els.apiKeyInput.value.trim();
     state.model = els.modelSelect.value;
     state.routing = els.routingSelect.value === "on" ? "on" : "off";
-    localStorage.setItem("aware_api_key", state.apiKey);
-    localStorage.setItem("aware_model", state.model);
-    localStorage.setItem("aware_routing", state.routing);
+    awarePrefs.setItem("aware_api_key", state.apiKey);
+    awarePrefs.setItem("aware_model", state.model);
+    awarePrefs.setItem("aware_routing", state.routing);
 
     const liveKeys = {};
     for (const [name, input] of Object.entries(els.liveKeyInputs)) {
@@ -1729,7 +1761,7 @@ function wireSettings() {
       if (val) liveKeys[name] = val;
     }
     state.liveKeys = liveKeys;
-    localStorage.setItem("aware_live_keys", JSON.stringify(liveKeys));
+    awarePrefs.setItem("aware_live_keys", JSON.stringify(liveKeys));
 
     els.settingsModal.classList.remove("open");
     updateModeBadge();
@@ -1746,8 +1778,8 @@ function wireSettings() {
   els.clearSettings.addEventListener("click", () => {
     state.apiKey = "";
     state.liveKeys = {};
-    localStorage.removeItem("aware_api_key");
-    localStorage.removeItem("aware_live_keys");
+    awarePrefs.removeItem("aware_api_key");
+    awarePrefs.removeItem("aware_live_keys");
     els.apiKeyInput.value = "";
     for (const input of Object.values(els.liveKeyInputs)) input.value = "";
     updateModeBadge();
@@ -1777,7 +1809,7 @@ function applyChatPrefs() {
 function wireChatPrefs() {
   const step = delta => {
     state.fontStep = Math.min(FONT_STEPS.length - 1, Math.max(0, state.fontStep + delta));
-    localStorage.setItem("aware_font_step", String(state.fontStep));
+    awarePrefs.setItem("aware_font_step", String(state.fontStep));
     applyChatPrefs();
   };
   els.fontDown.addEventListener("click", () => step(-1));

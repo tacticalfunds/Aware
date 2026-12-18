@@ -9,6 +9,8 @@ On small screens the colour swatch opens the picker.
 - **Alt+F** fills the screen with chat. Escape restores the workspace.
   **Alt+M** toggles the monitor. Dock it at the side or bottom, drag its
   divider or use the arrow keys there. The monitor overlays chat on phones.
+  Below 600 pixels of window height the desktop monitor moves to the side.
+  Your bottom dock preference returns when the window grows.
 - **Activity** lists timestamped calls, results and errors. Pause freezes the
   feed only. **Strategy** summarizes the purposes of tool calls and public
   progress updates. **Evidence** lists findings. **Visuals** opens the zoomable
@@ -23,6 +25,10 @@ On small screens the colour swatch opens the picker.
   Deleting a copy removes it from the case library. Data is not encrypted by
   the app. Use a trusted browser profile. The monitor download button exports a
   Markdown report with evidence and source details, without embedded photos.
+  Reopening under another engine allows viewing only. Send a message to start
+  a separate case or reopen with the original engine to resume. Saved maps
+  show geometry without requesting new map tiles or street overlays.
+  If browser storage is blocked or full, use the report download before leaving.
 
 A single-page website that puts an OSINT (open-source intelligence) toolkit behind
 one AI chatbot. Inspired by curated toolkit pages like
@@ -54,16 +60,21 @@ Regenerate the merged dataset with the scripts described in
 ## Structure
 
 ```
-index.html               Page shell: chat panel + directory panel + settings modal
-assets/css/styles.css    Base styling (dark theme, two-column layout)
+index.html               Investigation, directory, case library and settings
+assets/css/styles.css    Base styling
+assets/css/workspace.css Themes, responsive layout, monitor and gallery
 assets/css/compact.css   Phone layout — see "Phones that lie about their width"
 assets/css/narrow.css    Extra stacking under ~560px
 server.js                Static host + lookup/tile/image proxy (see Deploying)
 assets/js/tools-data.js  Tool database: categories -> tools (name, url, desc, tags)
-assets/js/chatbot.js     Chat brain: keyword matcher, workflow library, Claude API call
+chatgpt.js               Loopback Codex bridge for ChatGPT sign-in
+assets/js/chatbot.js     Keyword matcher and workflow library
 assets/js/live-lookup.js Target extraction + real API calls for the live-lookup feature
-assets/js/agent.js       Autonomous investigation agent (Claude tool-use loop + vision)
-assets/js/tools/         Agent tool groups: geo, image, metadata, visual, photos, records
+assets/js/agent.js       Investigation loop and request limits
+assets/js/models.js      On-device provider and second opinions
+assets/js/workspace.js   Monitor, saved cases and report export
+assets/js/media.js       Frame sampling and audio measurements
+assets/js/tools/         Maps, photos, public tables, evidence review and records
 assets/js/main.js        UI wiring: rendering, search/filter, chat, settings
 tools/                   Scripts that regenerate tools-data.js from upstream lists
 ```
@@ -91,8 +102,10 @@ proportions come out right, but type ends up around 40% size — the real fix fo
 that is turning the browser setting off, or opening the site in Safari/Chrome
 proper rather than an in-app browser.
 
-No build step, no dependencies for local use — open `index.html` directly or serve
-the folder with any static file server (e.g. `python3 -m http.server`).
+No frontend build is required. Static hosting supports browsing the directory.
+For ChatGPT, start the local Node server with `npm run local` and sign in through
+Codex. The server must stay running. Reuse http://127.0.0.1:3000 in the same
+browser profile to access saved cases. A different hostname or port has separate storage.
 
 ## Deploying
 
@@ -100,8 +113,8 @@ the folder with any static file server (e.g. `python3 -m http.server`).
   `/ (root)`. No build step needed.
 - **Netlify / Vercel** — drag the folder onto app.netlify.com/drop for an instant
   URL, or connect the GitHub repo for auto-deploy on push.
-- **Railway (recommended)** — `npm start` runs `server.js`, which serves the site
-  *and* the lookup proxy, so the agent gets its full tool surface. No dependencies;
+- **Railway** — `npm start` runs `server.js`, which serves the site
+  and the lookup proxy. The local subscription bridge stays disabled. No dependencies;
   Node 18+ only. In Railway: New Project → Deploy from GitHub repo → select this
   repo/branch → Settings → Networking → Generate Domain.
 
@@ -224,24 +237,14 @@ even show the same place, then to work them against each other — a name illegi
 in one may be readable in another, and the same landmark seen from two positions
 is a real triangulation rather than a guess.
 
-### Both diagrams, every investigation
+### Diagrams
 
-Asking for the visuals in the system prompt was not enough — a run would reason
-its way to a location and then write it up in prose, which is the part a reader
-cannot check.
+In assisted investigations, the loop may request a missing photo annotation
+or location diagram once when there is sufficient evidence and remaining budget.
+Automatic scene mode and Ollama skip this reminder. Open Visuals for the
+diagrams actually produced.
 
-The loop now watches what the UI actually rendered (`showVisual` reports whether a
-visual reached the trace, so an `annotate_image` that came back "there's no image
-to annotate" does not count) and refuses to let a turn end without them. It asks
-once per diagram, so a model that declines is not put in a loop.
-
-The requirement is conditional on there being something to draw, because
-demanding a diagram the evidence does not support would only invite invented
-coordinates: `annotate_image` is required when an image is attached, and
-`plot_triangulation` once any lookup has returned real coordinates. With neither —
-a domain lookup, say — nothing is demanded.
-
-### Surviving a bad connection
+### Claude and lookup proxy retries
 
 A single dropped request used to end an investigation outright: one `fetch` to the
 Claude API, no retry, and `Failed to fetch` — the browser's generic network
@@ -308,6 +311,10 @@ the broader assisted tool set. The current attachment set is numbered from 1.
   Results are scoped to this browser session. External data can be incomplete.
 
 Run `node --test` to check the tool loop and measurement logic without model calls.
+For browser regression tests, start the local server on port 3000 and run
+`node tools/check-workspace.cjs` with `playwright-core` available to Node.
+Set `CHROMIUM_PATH` to your Chromium executable if needed. This check uses a
+fresh profile, synthetic images and mocked AI responses.
 
 ### Public tables
 
@@ -351,10 +358,9 @@ documents on browsers with gzip stream support. Sizes shown are payload estimate
 and site storage estimates. Cases remain until you remove them, clear browser
 data or the browser evicts site data. Export important reports separately.
 
-Give the concierge a task and it runs the investigation itself: plans, calls tools,
-reads the results, follows the leads, and writes up what it found. Attach an image
-(button or paste) and it analyses that too. Every step is shown live in the chat —
-reasoning, each tool call and its result — so nothing is a black box.
+The agent selects tools, reads the results and writes up what it found. The
+monitor shows tool activity and public strategy summaries. Private model
+reasoning is excluded from the monitor and saved case history.
 
 **With an AI engine connected, the agent handles every turn** — there is deliberately no
 second, tool-less chat mode to fall into. Follow-ups continue the same investigation
@@ -362,12 +368,12 @@ with the same findings and the same tools, so "it's my own number", "now check t
 domain too" or "you do it" all act rather than restating links. Local mode
 offers direct lookups and tool recommendations.
 
-Every investigation is structured in four phases the agent is instructed to follow —
+The general ChatGPT and Claude prompt requests four sections —
 **Plan**, **Tools** (naming which it runs itself vs. which need you), **Findings**
 (each extracted fact in a blockquote, rendered as a boxed callout), and
 **Assessment** (what's established, what isn't, confidence, next step).
 
-### How it covers 3,469 tools with 48 callable ones
+### Directory entries and callable tools
 
 Two mechanisms, because no single one covers the whole directory:
 
@@ -434,8 +440,8 @@ against the photo in hand, rather than handing the user a list of links.
   nothing is silently dropped.
 - **`street_imagery`** — Mapillary frames around a point, each carrying the compass
   angle it was shot at, sorted by how close that heading is to the camera bearing
-  the agent derived. Without `MAPILLARY_TOKEN` it falls back to handing the user
-  prefilled Street View / Mapillary / KartaView links.
+  the agent derived. Without `MAPILLARY_TOKEN`, assisted mode offers prefilled
+  links. Automatic photo mode reports missing coverage and can try other sources.
 - **`web_search`** — Brave when `BRAVE_KEY` is set, otherwise the no-JavaScript
   endpoints of DuckDuckGo, DuckDuckGo Lite and Mojeek in turn, taking the first
   that answers. DuckDuckGo alone starts serving a bot challenge after two or three
@@ -540,8 +546,9 @@ liability that lands on whoever runs the deployment. If you want it anyway, a co
 scraping API (Apify, ScrapingBee) is the saner route: add it as a source in `server.js`
 rather than driving a browser yourself.
 
-Implementation in `assets/js/agent.js` (Claude tool-use loop, capped at 12 steps to
-bound cost) and `assets/js/proxy.js`.
+Implementation in `assets/js/agent.js` and `assets/js/proxy.js`. Claude has a
+26-step loop limit. Routing and retries can add API requests. ChatGPT and
+Ollama use the per-message depth setting.
 
 **Scope limits, enforced in the agent's system prompt:** it will geolocate a photo —
 standard OSINT work — but it will not read the licence plates of uninvolved cars in a
