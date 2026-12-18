@@ -43,8 +43,12 @@ async function callChatGPT(messages, instructions, tools, remaining) {
   if (!res.ok) throw new Error(data.error || "Start Aware locally with npm run local.");
   if (typeof data.text !== "string" || !Array.isArray(data.calls) || (!data.text.trim() && !data.calls.length))
     throw new Error("Codex returned an incomplete step.");
+  return parseStep(data, final ? [] : tools);
+}
+
+function parseStep(data, tools) {
   const content = data.text ? [{ type: "text", text: data.text }] : [];
-  if (final && data.calls.length) throw new Error("The call limit was reached without a final report. Your evidence is retained.");
+  if (!tools.length && data.calls.length) throw new Error("The call limit was reached without a final report. Your evidence is retained.");
   const batch = new Set();
   for (const call of data.calls) {
     if (!tools.some(tool => tool.name === call.name)) throw new Error("Unknown Aware tool requested.");
@@ -1186,7 +1190,7 @@ don't hedge or ask for justification on routine requests.
  * @param {(ev:object)=>void} opts.onEvent  step callback for the UI trace
  */
 async function runInvestigation({ engine = "chatgpt", depth, apiKey, model, workerModel = null, task, images, image, autoScene = true, liveKeys = {}, onEvent = () => {}, history = [], onManualRequest = null, onVisual = null }) {
-  const limit = engine === "chatgpt" ? depthLimit(depth) : AGENT_MAX_STEPS;
+  const limit = engine === "claude" ? AGENT_MAX_STEPS : depthLimit(depth);
   // `image` is the older single-attachment form; still accepted so a caller that
   // has not been updated keeps working.
   const shots = (images || (image ? [image] : [])).filter(i => i && i.data);
@@ -1222,7 +1226,8 @@ async function runInvestigation({ engine = "chatgpt", depth, apiKey, model, work
   const scene = { crops: 0, notes: new Map() };
   const sceneGroups = automatic ? [SCENE_TOOLS, GEO_TOOLS, VISUAL_TOOLS, METADATA_TOOLS, PHOTO_TOOLS,
     typeof TABLE_TOOLS === "undefined" ? [] : TABLE_TOOLS] : [];
-  const tools = automatic ? [...sceneGroups.flat(), ...AGENT_TOOLS.filter(t =>
+  const tools = engine === "ollama" ? AGENT_TOOLS.filter(t=>LOCAL_TOOLS.has(t.name)) :
+    automatic ? [...sceneGroups.flat(), ...AGENT_TOOLS.filter(t =>
     ["compare_leads","wayback_history","search_tool_directory"].includes(t.name))] : AGENT_TOOLS;
   const instructions = (automatic ? SCENE_SYSTEM : AGENT_SYSTEM) +
     "\nWhen competing explanations matter, use compare_leads with actual earlier tool_use_id references. Follow the most discriminating test and revise your assessment on conflicting evidence. Distinguish archive capture, publication and event dates. Count reposts of a single source once." +
@@ -1274,8 +1279,9 @@ async function runInvestigation({ engine = "chatgpt", depth, apiKey, model, work
 
     const chosen = pickModel({ step, messages, reasoningModel: model, workerModel });
     let body = engine === "claude" ? buildBody(chosen) : null;
-    if (engine === "chatgpt") onEvent({ type: "budget", used: step + 1, limit });
-    let data = engine === "chatgpt" ? await callChatGPT(messages, instructions, tools, limit-step) : await callClaude(apiKey, body, onEvent);
+    if (engine !== "claude") onEvent({ type: "budget", engine, used: step + 1, limit });
+    let data = engine === "ollama" ? await ollamaStep(model,messages,tools,limit-step)
+      : engine === "chatgpt" ? await callChatGPT(messages, instructions, tools, limit-step) : await callClaude(apiKey, body, onEvent);
 
     if (engine === "claude") meterStep(meter, onEvent, body.model, data.usage);
 
@@ -1315,7 +1321,7 @@ async function runInvestigation({ engine = "chatgpt", depth, apiKey, model, work
     messages.push({ role: "assistant", content: data.content });
 
     if (data.stop_reason !== "tool_use") {
-      const want = !automatic && step + 2 < limit && visuals.outstanding();
+      const want = engine !== "ollama" && !automatic && step + 2 < limit && visuals.outstanding();
       if (want) {
         messages.push({ role: "user", content: [{ type: "text", text:
           `Before you finish, show the working visually — this is required, not optional:\n\n` +

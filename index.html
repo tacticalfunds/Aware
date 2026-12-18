@@ -154,6 +154,7 @@
     <aside id="monitor" aria-label="Case monitor">
       <div id="resizeMonitor" role="separator" aria-label="Resize monitor" tabindex="0"></div>
       <div class="monitor-head"><h2>Case monitor</h2>
+        <button id="compareBtn" data-icon="check" title="Review a report with another model" aria-label="Review with another model"></button>
         <button id="dock" data-icon="bottom" title="Switch dock position" aria-label="Switch dock position"></button>
         <button id="enlarge" data-icon="expand" title="Expand monitor" aria-label="Expand monitor"></button>
         <button id="hideMonitor" data-icon="close" title="Hide monitor" aria-label="Hide monitor"></button>
@@ -216,6 +217,18 @@
   <div id="caseList"></div>
   <p id="caseNotice" role="status"></p>
 </dialog>
+<dialog id="reviewDialog" aria-label="Second opinion">
+  <div class="monitor-head"><h2>Second opinion</h2><button id="reviewClose" data-icon="close" aria-label="Close review"></button></div>
+  <p>Review a report independently. Edit the excerpt below before sending. This sends the displayed text with review instructions, without other case files or tools.</p>
+  <textarea id="reviewText" aria-label="Text to review" maxlength="24000"></textarea>
+  <select id="reviewProvider" aria-label="Review engine">
+    <option value="ollama">Ollama · local</option>
+    <option value="chatgpt">ChatGPT · subscription</option>
+    <option value="claude">Claude · paid API</option>
+  </select>
+  <button id="sendReview">Send for review</button>
+  <p role="status" id="reviewInfo"></p>
+</dialog>
 <dialog id="mediaReview" aria-label="Media review">
   <div class="monitor-head"><h2>Media review</h2><button id="mediaClose" data-icon="close" aria-label="Close media"></button></div>
   <video id="player" controls playsinline preload="auto"></video>
@@ -239,6 +252,7 @@
     <label class="field-label" for="engineSelect">Investigation engine</label>
     <select id="engineSelect">
       <option value="chatgpt">ChatGPT · Subscription (default)</option>
+      <option value="ollama">Ollama · On-device model</option>
       <option value="claude">Claude · Anthropic API</option>
       <option value="local">Local · Directory and lookups</option>
     </select>
@@ -246,6 +260,13 @@
       Uses your local Codex sign-in and ChatGPT plan allowance. Messages, images and tool results go to ChatGPT.
       Run <code>codex login</code> and <code>npm run local</code> on your computer.
     </p>
+    <div id="ollamaFields" hidden>
+      <label for="ollamaName" class="field-label">Installed Ollama model</label>
+      <input id="ollamaName" list="modelOptions" type="text" autocomplete="off" placeholder="Choose an installed model" />
+      <datalist id="modelOptions"></datalist>
+      <button id="findModels" class="btn-secondary">Find models</button>
+      <p id="ollamaInfo" class="modal-note">Open Ollama and run Aware locally. Uses on-device tools only. Image analysis requires a vision model.</p>
+    </div>
     <div id="claudeFields" hidden>
     <label class="field-label" for="apiKeyInput">Anthropic API key</label>
     <input id="apiKeyInput" type="password" placeholder="sk-ant-..." autocomplete="off" />
@@ -348,6 +369,7 @@
 <script src="assets/js/agent.js"></script>
 <script src="assets/js/workspace.js"></script>
 <script src="assets/js/media.js"></script>
+<script src="assets/js/models.js"></script>
 <script src="assets/js/main.js"></script>
 </body>
 </html>

@@ -4,6 +4,7 @@ const state = {
   activeCategory: "all",
   searchTerm: "",
   engine: localStorage.getItem("aware_engine") || "chatgpt",
+  ollama: localStorage.getItem("aware_ollama") || "",
   autoScene: localStorage.getItem("aware_auto_scene") !== "off",
   apiKey: localStorage.getItem("aware_api_key") || "",
   model: localStorage.getItem("aware_model") || "claude-sonnet-5",
@@ -37,6 +38,7 @@ document.addEventListener("DOMContentLoaded", () => {
   Workspace.init();
   Tables.wire();
   wireMediaReview();
+  wireModels();
   updateModeBadge();
 });
 
@@ -723,7 +725,7 @@ async function runAgentTask(text, images) {
       depth: state.depth,
       autoScene: state.autoScene,
       apiKey: state.engine === "claude" ? state.apiKey : "",
-      model: state.engine === "claude" ? state.model : "chatgpt",
+      model: state.engine === "ollama" ? state.ollama : state.engine === "claude" ? state.model : "chatgpt",
       // Routing to a worker only makes sense when the chosen model is bigger
       // than the worker; picking Haiku and then "routing" to Haiku is a no-op.
       workerModel: state.engine === "claude" && state.routing === "on" && state.model !== WORKER_MODEL ? WORKER_MODEL : null,
@@ -1665,18 +1667,21 @@ function escapeHtml(str) {
 /* ---------------- Settings / AI mode ---------------- */
 
 function aiEnabled() {
+  if (state.engine === "ollama") return !!state.ollama;
   return state.engine === "chatgpt" ? Proxy.localChat : state.engine === "claude" && !!state.apiKey;
 }
 
 function wireSettings() {
   const engine = document.getElementById("engineSelect");
   function showEngine() {
+    document.getElementById("ollamaFields").hidden = engine.value !== "ollama";
     document.getElementById("chatgptNote").hidden = engine.value !== "chatgpt";
     document.getElementById("claudeFields").hidden = engine.value !== "claude";
   }
   engine.addEventListener("change", showEngine);
   els.settingsBtn.addEventListener("click", () => {
     engine.value = state.engine;
+    document.getElementById("ollamaName").value = state.ollama;
     document.getElementById("autoScene").checked = state.autoScene;
     showEngine();
     els.apiKeyInput.value = state.apiKey;
@@ -1692,6 +1697,13 @@ function wireSettings() {
     if (e.target === els.settingsModal) els.settingsModal.classList.remove("open");
   });
   els.saveSettings.addEventListener("click", () => {
+    const ollama = document.getElementById("ollamaName").value.trim();
+    if (engine.value === "ollama" && !ollama) {
+      document.getElementById("ollamaInfo").textContent = "Choose an installed local model first.";
+      return;
+    }
+    state.ollama = ollama;
+    localStorage.setItem("aware_ollama", ollama);
     if (engine.value !== state.engine) {
       Tables.clear();
       state.agentHistory = [];
@@ -1722,6 +1734,7 @@ function wireSettings() {
     pushBotMessage(
       (state.engine === "chatgpt"
         ? (Proxy.localChat ? "Using **ChatGPT** through local Codex." : "ChatGPT selected. Start Aware with **npm run local** on your computer.")
+        : state.engine === "ollama" ? "Using Ollama on this computer."
         : aiEnabled() ? `Using Claude with **${state.model}**.` : "Using local directory and lookups.") +
         (addedLive > 0 ? ` ${addedLive} live-lookup key(s) saved.` : ""),
       []
@@ -1770,10 +1783,10 @@ function wireChatPrefs() {
 }
 
 function updateModeBadge() {
-  document.getElementById("depthBar").hidden = state.engine !== "chatgpt";
+  document.getElementById("depthBar").hidden = !["chatgpt","ollama"].includes(state.engine);
   const base = state.engine === "chatgpt"
     ? (Proxy.localChat ? "ChatGPT · Subscription" : "ChatGPT · Local server required")
-    : aiEnabled() ? `AI mode · ${state.model}` : "Local mode";
+    : state.engine === "ollama" ? "Ollama · Local" : aiEnabled() ? `AI mode · ${state.model}` : "Local mode";
   els.modeBadge.textContent = base;
   els.modeBadge.classList.toggle("ai-on", aiEnabled());
   els.modeBadge.title = (Proxy.available

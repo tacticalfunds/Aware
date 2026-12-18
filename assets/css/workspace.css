@@ -150,6 +150,11 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(4px)}
 #visualStage .plan-svg,#visualStage .board-svg,#visualStage .scene-crop img {width:100%;min-width:0;max-width:none;max-height:none;height:auto}
 #cases {width:min(540px,94vw);padding:14px;max-height:85dvh}
 #cases p {font-size:13px;color:var(--text-dim)}
+#reviewDialog {width:min(92vw,680px);padding:16px;color:var(--text-dim);font-size:14px}
+#reviewDialog :is(button,select,textarea),#ollamaName {background:var(--bg-card);color:var(--text);border-radius:var(--radius-sm);border:1px solid var(--border);padding:9px;margin:3px 0}
+#reviewDialog button {cursor:pointer}
+#reviewDialog textarea {width:100%;height:36vh;resize:vertical;font:14px/1.5 var(--heading)}
+#reviewDialog #sendReview {background:var(--accent);color:var(--ink)}
 #cases #saveCase button {background:var(--accent);color:var(--ink)}
 .case-row,#saveCase {gap:8px;margin:8px 0}
 #cases .case-row button:first-child {flex:1;white-space:normal;text-align:left;overflow-wrap:anywhere;justify-content:start}

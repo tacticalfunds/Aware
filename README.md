@@ -13,7 +13,7 @@ On small screens the colour swatch opens the picker.
   feed only. **Strategy** summarizes the purposes of tool calls and public
   progress updates. **Evidence** lists findings. **Visuals** opens the zoomable
   gallery. Select a graph node to highlight co-occurrences, not proven relationships.
-- **Depth** limits requests to local Codex per ChatGPT message. Drag from 2 to
+- **Depth** limits requests to Codex or Ollama per message. Drag from 2 to
   26, with Deep (16) as the default. Aware can finish early. The final available
   request is reserved for a report. Parallel tool calls share a round. Model
   requests are not a measurement of subscription balance or tokens.
@@ -151,6 +151,13 @@ draws its geometry on a plain grid instead of aerial imagery.
 Choose an engine in **AI settings**. A saved engine selection takes precedence
 over the default. Saving an Anthropic key alone does not enable Claude.
 
+For a **second opinion**, select the shield in Case monitor. Review or edit
+the excerpt, choose a provider and confirm before sending. This is a separate
+request outside the investigation's depth limit. Claude uses the saved
+Anthropic API key and incurs API charges. No second provider is called
+automatically. Review text appears in chat and saved case copies. It is not
+automatically inserted into the primary model's conversation.
+
 - **ChatGPT subscription (default)** — install a recent Codex CLI (tested with
   0.177.3), use `codex login` with ChatGPT, then run `npm run local` and open
   http://127.0.0.1:3000. On Windows you can also run `Start-Aware.cmd` with
@@ -162,6 +169,12 @@ over the default. Saving an Anthropic key alone does not enable Claude.
   Keep this service local. Do not forward its port. Hosted deployments using
   `PORT` or production mode disable the subscription endpoint. Static and hosted
   pages can still use Claude or local lookups.
+- **Ollama** — run the Ollama service locally and open Aware on localhost.
+  Choose Find models and select an installed model supporting structured
+  responses. Images require vision support. On-device mode restricts the
+  agent to local tools, including pixel inspection and solar calculations.
+  It contacts the loopback Ollama service only for inference. It never
+  pulls models automatically. Optional online second opinions are separate.
 - **Local mode** — no account or key needed. A keyword matcher scores
   every tool against your message, and a small library of hand-written
   investigation workflows (e.g. "investigating a person", "verifying an image",

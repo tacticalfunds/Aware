@@ -53,7 +53,7 @@ const Workspace = (() => {
   let journal = [], gallery = [], tab = "log", paused = false, replaying = false;
   let calls = 0, tools = 0, current = 0, scale = 1;
   const clock = t => new Date(t).toLocaleTimeString([], {hour12:false});
-  const labels = {user:"Question",bot:"Response",start:"Investigation started",finish:"Complete",
+  const labels = {user:"Question",bot:"Response",start:"Investigation started",finish:"Complete",review:"Second opinion",
     error:"Error",refusal:"Declined",retry:"Retry",manual:"Manual check",budget:"ChatGPT",
     tool_call:"Request",tool_result:"Result",text:"Update",usage:"Claude",entities:"Evidence graph",
     visual:"Visual",cost:"Usage"};
@@ -79,7 +79,7 @@ const Workspace = (() => {
     if (!paused) append(row);
   }
   function count(row) {
-    if (["budget","usage"].includes(row.type)) calls++;
+    if (["budget","usage","review"].includes(row.type)) calls++;
     if (row.type === "tool_call") tools++;
     $("totals").textContent = calls + (calls===1?" call":" calls") + " · " + tools + (tools===1?" tool":" tools");
   }
@@ -105,7 +105,7 @@ const Workspace = (() => {
     if (tab === "visuals") return;
     if (strategy && name!=="compare_leads" && !["user","tool_call","retry","manual","error","refusal","text"].includes(type)) return;
     if (tab === "evidence" && !["tool_result","entities","visual","text","bot"].includes(type)) return;
-    const title = name ? name.replaceAll("_"," ") : labels[type];
+    const title = row.engine==="ollama" ? "Ollama" : name ? name.replaceAll("_"," ") : labels[type];
     let text = describe(row);
     if (strategy && type === "tool_call") text = [purposes[name] || "Run " + title,
       row.input?.detail || row.input?.query || row.input?.basis || row.input?.why].filter(Boolean).join(" · ");
@@ -409,6 +409,7 @@ const Workspace = (() => {
     $("depth").disabled=on;
     $("tableBtn").disabled=$("removeTable").disabled=on;
     $("saveSettings").disabled=on;
+    $("compareBtn").disabled=on;
     $("chatForm").querySelector('[type="submit"]').disabled=on;
     $("liveStatus").textContent=paused?"View paused":on?"Running":"Ready";
     $("liveStatus").classList.toggle("working",on);
@@ -489,7 +490,7 @@ const Workspace = (() => {
         if(e.key==="ArrowLeft"||e.key==="ArrowRight")show(current+(e.key==="ArrowLeft"?-1:1));
         return;
       }
-      if($("cases").open)return;
+      if(document.querySelector("dialog[open]"))return;
       if($("settingsModal").classList.contains("open")){
         if(e.key==="Escape")$("settingsModal").classList.remove("open");
         return;
@@ -504,5 +505,9 @@ const Workspace = (() => {
     });
     refresh();
   }
-  return {init,record,diagram,chat,reset,busy};
+  function report(){
+    const last=journal.slice().reverse().find(e=>e.type==="text"||e.type==="bot");
+    return last?.text || "";
+  }
+  return {init,record,diagram,chat,reset,busy,report};
 })();
