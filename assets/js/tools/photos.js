@@ -11,7 +11,7 @@
  * compare them against the attached photo itself, rather than handing the user a
  * list of links and calling it done.
  *
- * Images are expensive in tokens (~1.1k each at 800px), so the limits are low by
+ * Images are expensive in tokens (~1.2k each at the 960px Commons thumbnail), so the limits are low by
  * default and every tool also returns a text list of everything it found —
  * including the candidates it did not fetch — so nothing is silently dropped.
  */
