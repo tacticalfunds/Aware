@@ -35,6 +35,7 @@ document.addEventListener("DOMContentLoaded", () => {
   wireSettings();
   wireChatPrefs();
   Workspace.init();
+  Tables.wire();
   updateModeBadge();
 });
 
@@ -725,7 +726,7 @@ async function runAgentTask(text, images) {
       // Routing to a worker only makes sense when the chosen model is bigger
       // than the worker; picking Haiku and then "routing" to Haiku is a no-op.
       workerModel: state.engine === "claude" && state.routing === "on" && state.model !== WORKER_MODEL ? WORKER_MODEL : null,
-      task: buildAgentTask(text, images),
+      task: buildAgentTask(text, images) + (Tables.description() ? "\nAttached dataset: " + Tables.description() : ""),
       images: images.map(i => ({ media_type: i.media_type, data: i.data, name: i.name })),
       liveKeys: state.liveKeys,
       onEvent: ev => trace.push(ev),
@@ -1691,6 +1692,7 @@ function wireSettings() {
   });
   els.saveSettings.addEventListener("click", () => {
     if (engine.value !== state.engine) {
+      Tables.clear();
       state.agentHistory = [];
       state.sentImages = [];
     }

@@ -222,6 +222,7 @@ const Workspace = (() => {
   }
   function notice(error){ $("caseNotice").textContent=error.message || String(error); }
   function reset(){
+    Tables.clear();
     journal=[];gallery=[];calls=tools=0;
     $("caseName").value="";$("filterLog").value="";
     $("totals").textContent="0 calls · 0 tools";
@@ -367,6 +368,7 @@ const Workspace = (() => {
   }
   function busy(on) {
     $("depth").disabled=on;
+    $("tableBtn").disabled=$("removeTable").disabled=on;
     $("saveSettings").disabled=on;
     $("chatForm").querySelector('[type="submit"]').disabled=on;
     $("liveStatus").textContent=paused?"View paused":on?"Running":"Ready";

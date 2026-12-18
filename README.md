@@ -290,6 +290,24 @@ the broader assisted tool set. The current attachment set is numbered from 1.
 
 Run `node --test` to check the tool loop and measurement logic without model calls.
 
+### Public tables
+
+Use the grid button beside the paperclip to attach one public CSV, JSON array
+or GeoJSON FeatureCollection. The browser parses up to 16 MiB, 50,000 rows
+and 500 fields. Your selected model receives the file name, row count, fields
+and requested results, including any sampled values. Attach public data only.
+The raw table stays in memory until cleared or replaced. A saved case retains
+its reported results. Reattach the table after opening a saved case.
+
+Ask the agent to discover public tables in the US Socrata catalog. It can
+query supported portals directly, subject to their availability. Counts are
+limited to 10,000 remote rows, with a warning when the response contains more.
+Filters support equality, substring, inclusive numeric comparisons, grouping
+and coarse GeoJSON bounding-box overlap. Empty numeric values are excluded.
+An example question to try is “Find NYC’s Bus Lanes – Local Streets table.
+Keep red curbside lanes on streets 40–45 feet wide. Show counts after each
+filter and count distinct segment IDs.”
+
 ### General investigations
 
 Give the concierge a task and it runs the investigation itself: plans, calls tools,

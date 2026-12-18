@@ -75,6 +75,9 @@ button svg,.empty-monitor svg {height:17px;width:17px;flex:none;stroke:currentCo
 #starters svg {color:var(--accent)}
 .composer {width:min(90%,860px);margin:8px auto 26px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg-raised);box-shadow:0 8px 28px #0001}
 .composer:focus-within {border-color:var(--accent)}
+#tableNote {display:flex;align-items:center;gap:10px;font-size:12px;color:var(--text-dim);padding:8px 14px;overflow-wrap:anywhere}
+#removeTable {background:none;color:var(--text);border:none;margin-left:auto;cursor:pointer}
+.chat-input-row #tableBtn {padding-inline:3px}
 .chat-input-row {padding:12px;align-items:center;border-top:1px solid var(--border-soft)}
 .chat-input-row input {min-width:0;background:transparent;border:0;padding:6px 0;font-size:16px;color:var(--text)}
 .chat-input-row .attach-btn,.chat-input-row .attach-btn:hover {background:transparent;color:var(--text-dim);padding:8px}

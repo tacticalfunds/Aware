@@ -132,6 +132,7 @@
       </div>
 
       <div class="composer">
+      <div id="tableNote" hidden><span id="tableLabel"></span><button id="removeTable" type="button" aria-label="Remove table" data-icon="close"></button></div>
       <div id="depthBar">
         <label for="depth" title="Maximum ChatGPT calls per message">Depth</label>
         <input id="depth" type="range" min="2" max="26" step="1" value="16" />
@@ -140,6 +141,8 @@
       <form id="chatForm" class="chat-input-row">
         <button type="button" id="attachBtn" data-icon="clip" class="attach-btn" title="Attach images to investigate" aria-label="Attach images"></button>
         <input id="attachInput" type="file" accept="image/*" multiple hidden />
+        <button type="button" id="tableBtn" data-icon="grid" class="attach-btn" title="Attach public CSV, JSON or GeoJSON data" aria-label="Attach dataset"></button>
+        <input id="tableInput" type="file" accept=".csv,.json,.geojson" hidden />
         <input id="chatInput" type="text" autocomplete="off"
                aria-label="Message" placeholder="Ask Aware or add evidence…" />
         <button type="submit" data-icon="send" aria-label="Send"></button>
@@ -316,6 +319,7 @@
 <script src="assets/js/entities.js"></script>
     <script src="assets/js/proxy.js"></script>
 <script src="assets/js/tools/geo.js"></script>
+<script src="assets/js/tools/datasets.js"></script>
   <script src="assets/js/tools/scene.js"></script>
 <script src="assets/js/tools/image.js"></script>
 <script src="assets/js/tools/metadata.js"></script>
