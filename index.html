@@ -335,6 +335,15 @@ catch { document.documentElement.dataset.theme = "watchtower"; }
       Examine small details and check public sources without pausing for manual searches.
       Extra checks use more model allowance. Clear this option for assisted lookups.
     </p>
+
+    <label class="field-label" for="autonomous">
+      <input type="checkbox" id="autonomous" /> Autonomous — never stop to ask me
+    </label>
+    <p class="modal-note">
+      Runs straight through on what it can look up itself. Checks that need you (sites with no API,
+      reverse image search) are skipped instead of waiting, and listed at the end of the report
+      with their links so you can do them later if they matter.
+    </p>
     <details class="live-keys-section">
       <summary>Live lookup API keys (optional)</summary>
       <p class="modal-desc">

@@ -19,6 +19,11 @@ On small screens the colour swatch opens the picker.
   26, with Deep (16) as the default. Aware can finish early. The final available
   request is reserved for a report. Parallel tool calls share a round. Model
   requests are not a measurement of subscription balance or tokens.
+- **Autonomous** (AI settings) never stops to ask you. A check that needs you — a site
+  with no API, a reverse image search — is skipped at once instead of waiting on a card,
+  shown in the trace as skipped with its link, and listed at the end of the report under
+  "Needs checking by hand". The model is told up front, so it plans around what it can
+  run itself. The badge shows **· Autonomous** while it is on.
 - **Cases** saves a named copy in this browser's IndexedDB, including attachments,
   tool outputs and conversation history. Save before reloading or switching cases.
   Save again to retain later work. Use the same engine to resume model history.
