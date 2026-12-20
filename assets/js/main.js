@@ -31,6 +31,8 @@ const state = {
   engine: awarePrefs.getItem("aware_engine") || "chatgpt",
   ollama: awarePrefs.getItem("aware_ollama") || "",
   autoScene: awarePrefs.getItem("aware_auto_scene") !== "off",
+  // Never pause for the user: manual hand-offs are skipped and listed instead.
+  autonomous: awarePrefs.getItem("aware_autonomous") === "on",
   apiKey: awarePrefs.getItem("aware_api_key") || "",
   model: awarePrefs.getItem("aware_model") || "claude-sonnet-5",
   routing: awarePrefs.getItem("aware_routing") === "on" ? "on" : "off",
@@ -912,13 +914,14 @@ async function runAgentTask(text, images) {
       // Routing to a worker only makes sense when the chosen model is bigger
       // than the worker; picking Haiku and then "routing" to Haiku is a no-op.
       workerModel: state.engine === "claude" && state.routing === "on" && state.model !== WORKER_MODEL ? WORKER_MODEL : null,
-      task: withCaseNotes(buildAgentTask(text, images) + (Tables.description() ? "\nAttached dataset: " + Tables.description() : "")),
+      task: withCaseNotes(buildAgentTask(text, images) + (Tables.description() ? "\nAttached dataset: " + Tables.description() : "") +
+        (state.autonomous ? AUTONOMOUS_NOTE : "")),
       images: images.map(i => ({ media_type: i.media_type, data: i.data, name: i.name })),
       liveKeys: state.liveKeys,
       onEvent: ev => trace.push(ev),
       history: state.agentHistory,
       entities: caseEntityLog(),
-      onManualRequest: req => trace.requestManual(req),
+      onManualRequest: req => state.autonomous ? trace.skipManual(req) : trace.requestManual(req),
       onVisual: spec => trace.showVisual(spec),
       signal: run.signal
     });
@@ -931,6 +934,17 @@ async function runAgentTask(text, images) {
   setRunning(null);
   trace.finish();
 }
+
+/*
+ * Autonomous mode: the user has asked not to be stopped for anything. A manual
+ * hand-off (a site with no API, reverse image search) is answered at once as
+ * skipped rather than waiting on a card, and the model is told up front, so it
+ * plans around what it can run and lists the skipped checks for later.
+ */
+const AUTONOMOUS_NOTE = "\n\n[Autonomous mode: the user will not answer during this run. Work only with what you " +
+  "can look up yourself and do not wait on them. request_manual_lookup and reverse_image_search are skipped " +
+  "automatically — still use request_manual_lookup for a check that matters, so its exact link is recorded. End the " +
+  "report with a short \"Needs checking by hand\" list of those checks and their links, if any.]";
 
 /** Swaps Send for Stop while a run is going. */
 function setRunning(run) {
@@ -1298,6 +1312,19 @@ function createTraceBubble(kind = "lookup") {
      * it hands over a prefilled link and waits. Resolves with what the user pastes
      * (or {skipped:true}), which the agent receives as the tool's result.
      */
+    /** Autonomous mode: shows the hand-off as skipped and answers it at once. */
+    skipManual(req) {
+      Workspace.record({type:"manual", text:"Skipped (autonomous): " + (req.why || req.tool_name || "")});
+      const card = document.createElement("div");
+      card.className = "manual-request resolved";
+      card.innerHTML = manualCardHead(req).replace("🙋 Your turn — I can't query", "⏭ Skipped (autonomous mode) — can't query") +
+        `<div class="manual-why">Not waiting on you: listed in the report to check by hand later.</div>`;
+      steps.appendChild(card);
+      scrollChatToBottom();
+      return Promise.resolve({ skipped: true,
+        note: "autonomous mode is on — the user asked not to be interrupted, so list it under \"Needs checking by hand\"" });
+    },
+
     requestManual(req) {
       progress.waiting(true);
       Workspace.record({type:"manual", text:req.why});
@@ -2345,6 +2372,7 @@ function wireSettings() {
     engine.value = state.engine;
     document.getElementById("ollamaName").value = state.ollama;
     document.getElementById("autoScene").checked = state.autoScene;
+    document.getElementById("autonomous").checked = state.autonomous;
     showEngine();
     els.apiKeyInput.value = state.apiKey;
     els.modelSelect.value = state.model;
@@ -2375,6 +2403,8 @@ function wireSettings() {
     }
     state.autoScene = document.getElementById("autoScene").checked;
     awarePrefs.setItem("aware_auto_scene", state.autoScene ? "on" : "off");
+    state.autonomous = document.getElementById("autonomous").checked;
+    awarePrefs.setItem("aware_autonomous", state.autonomous ? "on" : "off");
     state.engine = engine.value;
     awarePrefs.setItem("aware_engine", state.engine);
     state.apiKey = els.apiKeyInput.value.trim();
@@ -2452,7 +2482,7 @@ function updateModeBadge() {
   const base = state.engine === "chatgpt"
     ? (Proxy.localChat ? "ChatGPT · Subscription" : "ChatGPT · Local server required")
     : state.engine === "ollama" ? "Ollama · Local" : aiEnabled() ? `AI mode · ${state.model}` : "Local mode";
-  els.modeBadge.textContent = base;
+  els.modeBadge.textContent = state.autonomous && aiEnabled() ? `${base} · Autonomous` : base;
   els.modeBadge.dataset.short = base.split(" · ")[0];
   els.modeBadge.classList.toggle("ai-on", aiEnabled());
   els.modeBadge.title = (Proxy.available
