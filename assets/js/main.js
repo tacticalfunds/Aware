@@ -59,7 +59,7 @@ document.addEventListener("DOMContentLoaded", () => {
   cacheEls();
   // Probe for the server-side proxy; when present it removes the CORS ceiling and
   // may supply API keys, so the agent gets a much larger set of runnable tools.
-  state.ready = Proxy.detect().then(() => { fitEngineToHost(); updateModeBadge(); });
+  state.ready = Proxy.detect().then(() => { fitEngineToHost(); updateModeBadge(); renderSentinelTicker(); });
   renderStats();
   renderCategoryPills();
   renderToolsGrid();
@@ -2489,4 +2489,21 @@ function updateModeBadge() {
     ? "Served by server.js — lookups run server-side, so CORS-blocked sources work"
     : "Static hosting — only CORS-friendly sources can be queried from the browser")
     + (Proxy.build ? `\nBuild ${Proxy.build}` : "");
+}
+
+/* Sentinel theme's header status line: real facts only (connection, build,
+   proxy sources), plus a UTC clock. Hidden by CSS in every other theme. */
+function renderSentinelTicker() {
+  const $ = id => document.getElementById(id);
+  if (!$("sentinelTicker")) return;
+  const secure = location.protocol === "https:" || ["localhost", "127.0.0.1"].includes(location.hostname);
+  $("stLink").textContent = secure ? "LINK SECURE" : "LINK OPEN";
+  $("stLink").classList.toggle("ok", secure);
+  $("stBuild").textContent = Proxy.build ? String(Proxy.build).slice(0, 7).toUpperCase() : "STATIC";
+  const vals = Object.values(Proxy.sources || {});
+  $("stSources").textContent = Proxy.available ? `${vals.filter(Boolean).length}/${vals.length}` : "DIRECT";
+  if (!renderSentinelTicker.timer) {
+    const tick = () => { $("stClock").textContent = new Date().toISOString().slice(11, 19); };
+    tick(); renderSentinelTicker.timer = setInterval(tick, 1000);
+  }
 }

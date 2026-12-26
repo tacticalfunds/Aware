@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta name="color-scheme" content="dark" />
-<meta name="theme-color" content="#0b0f14" />
+<meta name="theme-color" content="#04070a" />
 <title>Aware · Investigation workspace</title>
 <meta name="description" content="One AI chatbot for the entire OSINT toolkit — search, geolocation, breach data, social media, domain recon, dark web and more, all in one place." />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🛰️</text></svg>" />
@@ -13,8 +13,8 @@
 <link rel="stylesheet" href="assets/css/narrow.css" media="(max-width: 560px)" id="narrowCss" />
 <link rel="stylesheet" href="assets/css/workspace.css" />
 <script>
-try { document.documentElement.dataset.theme = localStorage.getItem("aware_theme") || "watchtower"; }
-catch { document.documentElement.dataset.theme = "watchtower"; }
+try { document.documentElement.dataset.theme = localStorage.getItem("aware_theme") || "sentinel"; }
+catch { document.documentElement.dataset.theme = "sentinel"; }
 </script>
 <script>
 /*
@@ -86,8 +86,11 @@ catch { document.documentElement.dataset.theme = "watchtower"; }
       <button id="casesView" data-icon="folder">Cases</button>
     </nav>
     <div class="head-actions">
+      <div class="sentinel-ticker" id="sentinelTicker" aria-hidden="true">
+        <span class="ok" id="stLink">LINK SECURE</span><span>BUILD <b id="stBuild">—</b></span><span>UTC <b id="stClock">--:--:--</b></span><span>SOURCES <b id="stSources">—</b></span>
+      </div>
       <label class="scheme"><i></i><select id="themeSelect" aria-label="Theme">
-        <option value="watchtower">Watchtower</option><option value="obsidian">Obsidian</option>
+        <option value="sentinel">Sentinel</option><option value="watchtower">Watchtower</option><option value="obsidian">Obsidian</option>
         <option value="blacksite">Blacksite</option><option value="redacted">Redacted</option>
         <option value="argus">Argus</option><option value="spectre">Spectre</option>
       </select></label>
