@@ -224,3 +224,92 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(4px)}
 
 /* Shown on a hosted copy with no AI engine selected: what to switch on. */
 .engine-hint {max-width:520px;margin:4px auto 0;font-size:13px;color:var(--accent);line-height:1.5}
+
+/* ---- Sentinel: security-console theme (default) ---- */
+/* Sentinel: a security-operations console. Cyan on near-black, mono labels,
+   hard corners, a faint scanline and grid, glow on live elements. */
+:root[data-theme="sentinel"] {
+  --bg:#04070a; --bg-raised:#070d12; --bg-card:#0a141b;
+  --text:#d6f6ff; --text-dim:#8fb3bf; --text-faint:#6f909b;
+  --accent:#00e5ff; --ink:#001318; --danger:#ff3864; --alert:#ffb000;
+  --heading:var(--mono); --radius:2px; --radius-sm:2px;
+  --glow:0 0 8px color-mix(in srgb,var(--accent) 55%,transparent);
+}
+[data-theme="sentinel"] body {background:var(--bg)}
+/* scanlines + vignette over everything, never blocking clicks */
+[data-theme="sentinel"] body::after {
+  content:"";position:fixed;inset:0;pointer-events:none;z-index:9999;
+  background:repeating-linear-gradient(0deg,rgba(0,229,255,.035) 0 1px,transparent 1px 3px),
+             radial-gradient(ellipse at center,transparent 60%,rgba(0,0,0,.55));
+}
+[data-theme="sentinel"] .chat-panel {
+  background-image:linear-gradient(color-mix(in srgb,var(--accent) 7%,transparent) .5px,transparent .5px),
+    linear-gradient(90deg,color-mix(in srgb,var(--accent) 7%,transparent) .5px,transparent .5px);
+  background-size:36px 36px;
+}
+/* header: mono, uppercase, glowing brand */
+[data-theme="sentinel"] .topbar {font-family:var(--mono);border-bottom:1px solid color-mix(in srgb,var(--accent) 35%,transparent);
+  box-shadow:0 1px 0 rgba(0,229,255,.08),0 6px 24px -12px rgba(0,229,255,.35)}
+[data-theme="sentinel"] .brand h1 {text-shadow:var(--glow);letter-spacing:.32em}
+[data-theme="sentinel"] .brand {color:var(--accent);filter:drop-shadow(0 0 6px rgba(0,229,255,.5))}
+[data-theme="sentinel"] .views button {text-transform:uppercase;letter-spacing:.12em;font-size:12px}
+[data-theme="sentinel"] .views button[aria-pressed="true"] {color:var(--accent);text-shadow:var(--glow);box-shadow:inset 0 -2px var(--accent),0 8px 16px -10px var(--accent)}
+/* status ticker */
+.sentinel-ticker {display:none}
+[data-theme="sentinel"] .sentinel-ticker {display:flex;gap:18px;align-items:center;font:11px var(--mono);color:var(--text-dim);
+  letter-spacing:.08em;text-transform:uppercase;white-space:nowrap;overflow:hidden}
+[data-theme="sentinel"] .sentinel-ticker b {color:var(--accent);font-weight:600}
+[data-theme="sentinel"] .sentinel-ticker .ok::before {content:"";display:inline-block;width:7px;height:7px;margin-right:7px;background:#39ff88;box-shadow:0 0 8px #39ff88;animation:sentinel-pulse 2s infinite}
+@keyframes sentinel-pulse {50% {opacity:.35}}
+/* panels and cards: hard edges, corner brackets */
+[data-theme="sentinel"] .msg-bot,[data-theme="sentinel"] .msg-trace,[data-theme="sentinel"] .entity-board,
+[data-theme="sentinel"] .trace-cost,[data-theme="sentinel"] .manual-request {
+  position:relative;background:color-mix(in srgb,var(--bg-card) 88%,transparent);
+  border:1px solid color-mix(in srgb,var(--accent) 22%,transparent);
+}
+[data-theme="sentinel"] .msg-trace::before,[data-theme="sentinel"] .msg-trace::after {
+  content:"";position:absolute;width:12px;height:12px;border:2px solid var(--accent);pointer-events:none;filter:drop-shadow(0 0 4px var(--accent))}
+[data-theme="sentinel"] .msg-trace::before {top:-1px;left:-1px;border-right:0;border-bottom:0}
+[data-theme="sentinel"] .msg-trace::after {bottom:-1px;right:-1px;border-left:0;border-top:0}
+[data-theme="sentinel"] .msg-user {background:color-mix(in srgb,var(--accent) 9%,var(--bg));border-color:color-mix(in srgb,var(--accent) 45%,transparent);font-family:var(--mono)}
+[data-theme="sentinel"] .msg-user .msg-text::before,[data-theme="sentinel"] .msg-user > :first-child::before {content:"operator@aware:~$ ";color:var(--accent)}
+/* trace as a terminal log */
+[data-theme="sentinel"] .trace-steps,[data-theme="sentinel"] .trace-tool,[data-theme="sentinel"] .trace-result,[data-theme="sentinel"] .trace-usage {font-family:var(--mono)}
+[data-theme="sentinel"] .trace-tool::before {content:"> ";color:var(--accent)}
+[data-theme="sentinel"] .trace-tool strong {color:var(--accent);text-shadow:var(--glow)}
+[data-theme="sentinel"] .trace-result.ok {border-left-color:#39ff88}
+[data-theme="sentinel"] .trace-result.err {border-left-color:var(--danger);color:#ff8fa6}
+[data-theme="sentinel"] .msg-trace .trace-status {background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 10%,var(--bg-card)),var(--bg-card));
+  border-bottom:1px solid color-mix(in srgb,var(--accent) 30%,transparent);font-family:var(--mono);text-transform:uppercase;letter-spacing:.06em}
+[data-theme="sentinel"] .progress-phase {color:var(--accent);text-shadow:var(--glow)}
+/* segmented progress bar */
+[data-theme="sentinel"] .progress-bar {height:6px;background:repeating-linear-gradient(90deg,color-mix(in srgb,var(--accent) 12%,transparent) 0 8px,transparent 8px 10px)}
+[data-theme="sentinel"] .progress-bar span {background:repeating-linear-gradient(90deg,var(--accent) 0 8px,transparent 8px 10px);box-shadow:var(--glow)}
+/* findings as highlighted intel */
+[data-theme="sentinel"] blockquote {border-left:3px solid var(--alert);background:color-mix(in srgb,var(--alert) 7%,transparent);font-family:var(--mono)}
+[data-theme="sentinel"] .msg-text strong {color:#fff}
+/* input as a command line */
+[data-theme="sentinel"] .chat-input-row {border-color:color-mix(in srgb,var(--accent) 50%,transparent)!important;box-shadow:0 0 0 1px rgba(0,229,255,.12),0 0 24px -8px rgba(0,229,255,.5)}
+[data-theme="sentinel"] #chatInput {font-family:var(--mono);caret-color:var(--accent)}
+[data-theme="sentinel"] #chatInput::placeholder {color:var(--text-faint)}
+[data-theme="sentinel"] .chat-input-row button[type="submit"] {box-shadow:var(--glow)}
+[data-theme="sentinel"] .stop-btn {color:var(--danger)!important;border-color:var(--danger)!important;box-shadow:0 0 10px -2px var(--danger)}
+/* intro */
+[data-theme="sentinel"] #intro h2 {font-family:var(--mono);text-transform:uppercase;letter-spacing:.14em;text-shadow:var(--glow)}
+[data-theme="sentinel"] #intro h2::after {content:"_";animation:sentinel-blink 1s steps(1) infinite;color:var(--accent)}
+@keyframes sentinel-blink {50% {opacity:0}}
+[data-theme="sentinel"] #terrain {color:var(--accent);filter:drop-shadow(0 0 6px rgba(0,229,255,.45))}
+[data-theme="sentinel"] #starters button {font-family:var(--mono);text-transform:uppercase;letter-spacing:.06em;font-size:12px;border-color:color-mix(in srgb,var(--accent) 40%,transparent)}
+/* monitor as a SOC feed */
+[data-theme="sentinel"] #monitor {border-left:1px solid color-mix(in srgb,var(--accent) 30%,transparent);font-family:var(--mono)}
+[data-theme="sentinel"] #monitor h2 {text-transform:uppercase;letter-spacing:.14em;color:var(--accent);text-shadow:var(--glow)}
+[data-theme="sentinel"] .entry time {color:var(--accent)}
+[data-theme="sentinel"] .entry.bad b {color:var(--danger)}
+[data-theme="sentinel"] .monitor-tabs button {text-transform:uppercase;letter-spacing:.1em;font-size:11px}
+/* evidence graph glow */
+[data-theme="sentinel"] .entity-board svg circle {filter:drop-shadow(0 0 3px currentColor)}
+[data-theme="sentinel"] .mode-badge {color:#39ff88!important;text-shadow:0 0 6px rgba(57,255,136,.6)}
+@media (prefers-reduced-motion: reduce) {
+  [data-theme="sentinel"] .sentinel-ticker .ok::before,[data-theme="sentinel"] #intro h2::after {animation:none}
+}
+@media (max-width: 1100px) { [data-theme="sentinel"] .sentinel-ticker { display: none !important; } }
